@@ -1,0 +1,36 @@
+# Render Blueprint for the FastAPI application.
+# Set DATABASE_URL in the Render dashboard to a Neon connection string
+# using the SQLAlchemy psycopg dialect:
+# postgresql+psycopg://USER:PASSWORD@HOST/DBNAME?sslmode=require
+
+services:
+  - type: web
+    name: dyplomwork-api
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    # Create missing tables for the prototype, then start the API.
+    # This is not a replacement for Alembic migrations.
+    startCommand: python -m backend.database.init_db && uvicorn backend.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.11.11
+      - key: APP_ENV
+        value: production
+      - key: DATABASE_URL
+        sync: false
+      - key: OPENROUTER_API_KEY
+        sync: false
+      - key: GROQ_API_KEY
+        sync: false
+      - key: TELEGRAM_BOT_TOKEN
+        sync: false
+      - key: TELEGRAM_WEBHOOK_SECRET
+        sync: false
+      - key: OPENROUTER_MODEL
+        value: mistralai/mistral-7b-instruct
+      - key: GROQ_TRANSCRIPTION_MODEL
+        value: whisper-large-v3-turbo
+      - key: APP_BASE_URL
+        sync: false
