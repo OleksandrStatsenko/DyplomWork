@@ -8,7 +8,7 @@ from app.models import Supplier, Product, Delivery, UserPreference
 
 def get_lang(uid):
     with SessionLocal() as db:
-        p=db.scalar(select(UserPreference).where(UserPreference.platform=='telegram',UserPreference.external_user_id==str(uid)))
+        p=db.scalar(select(UserPreference).where(UserPreference.channel=='telegram',UserPreference.external_user_id==str(uid)))
         return p.language if p else 'uk'
 def set_lang(uid, lang):
     with SessionLocal() as db:
