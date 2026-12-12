@@ -34,9 +34,9 @@ class Delivery(Base):
 
 class UserPreference(Base):
     __tablename__ = "user_preferences"
-    __table_args__ = (UniqueConstraint("platform", "external_user_id"),)
+    __table_args__ = (UniqueConstraint("channel", "external_user_id"),)
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
-    platform: Mapped[str] = mapped_column(String(20), nullable=False)
+    channel: Mapped[str] = mapped_column(String(20), nullable=False)
     external_user_id: Mapped[str] = mapped_column(String(128), nullable=False)
     language: Mapped[str] = mapped_column(String(2), nullable=False, default="uk")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
