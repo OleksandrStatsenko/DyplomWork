@@ -5,19 +5,22 @@ Bilingual Ukrainian/English cloud assistant for supplier, product and delivery m
 ## Architecture
 - FastAPI REST API and bilingual dashboard.
 - PostgreSQL on Neon through SQLAlchemy.
-- Telegram bot as a separate process.
-- OpenRouter integration for AI chat.
+- Telegram bot with voice-message transcription (Groq Whisper) and spoken audio replies (gTTS).
+- Ukrainian and English voice commands to list suppliers, products and deliveries.
 - Per-user Telegram language preference (uk/en).
 
 ## Local setup
 1. Install dependencies: `pip install -r requirements.txt`.
-2. Copy `.env.example` to `.env` and configure `DATABASE_URL`.
+2. Configure `DATABASE_URL`, `TELEGRAM_BOT_TOKEN` and `GROQ_API_KEY` in `.env`.
 3. Run API: `uvicorn app.main:app --reload`.
-4. Open `http://127.0.0.1:8000` or `/docs`.
-5. Run bot separately: `python -m app.bot` (requires `TELEGRAM_BOT_TOKEN`).
+4. In a second terminal run the Telegram bot: `python -m app.bot`.
+5. Send `/start` to your Telegram bot, then send a voice message such as “Покажи постачальників” or “Show products”.
 
 ## Render
-The `render.yaml` Blueprint defines the API web service. Configure `DATABASE_URL` and optional AI/Telegram secrets in Render. Deploy the Telegram bot as a separate worker only on a plan that supports background workers.
+The API web service is defined in `render.yaml`. Configure `DATABASE_URL`, `TELEGRAM_BOT_TOKEN` and `GROQ_API_KEY` as environment variables. The Telegram bot is a separate long-running process and requires a background worker or another always-on host. Render free web services do not provide a continuously running background worker; the API deployment alone does not start the bot.
+
+## Voice processing
+Telegram voice messages are sent to Groq Whisper for speech-to-text. Supported list intents are suppliers, products and deliveries in Ukrainian and English. The response is returned as text and generated MP3 audio. The bot does not execute arbitrary SQL from recognized speech.
 
 ## API
 - `GET/POST /api/suppliers`
@@ -26,7 +29,4 @@ The `render.yaml` Blueprint defines the API web service. Configure `DATABASE_URL
 - `GET /health`
 
 ## Database
-Neon development database: `voice_assistant`. Tables: `suppliers`, `products`, `deliveries`, `user_preferences`.
-
-## Migration note
-The original desktop microphone loop relied on a local microphone, Windows audio drivers and SQL Server Express, so it cannot run unchanged on a cloud host. This migration centralizes data in PostgreSQL/FastAPI. Hosted speech-to-text and Telegram voice-message transcription are follow-up implementation tasks, not completed features.
+Neon PostgreSQL tables: `suppliers`, `products`, `deliveries`, `user_preferences`.
