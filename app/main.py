@@ -1,30 +1,75 @@
 from datetime import date
-from decimal import Decimal
-from fastapi import Depends, FastAPI, HTTPException
+import logging
+
+from fastapi import Depends, FastAPI, HTTPException, UploadFile, File
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
+
 from app.config import settings
 from app.database import Base, engine, get_db
 from app.models import Supplier, Product, Delivery
+from app.bot import transcribe_voice, detect_listing_command, get_listing
 
-app = FastAPI(title="Cloud Voice Assistant", version="1.0.0", description="Bilingual Ukrainian/English assistant API")
+logger = logging.getLogger(__name__)
+app = FastAPI(title="Cloud Voice Assistant", version="1.1.0", description="Bilingual Ukrainian/English assistant API")
+
 
 @app.on_event("startup")
-def startup():
-    if engine: Base.metadata.create_all(bind=engine)
+async def startup():
+    if engine:
+        Base.metadata.create_all(bind=engine)
+
+    # Run Telegram polling in the same web process. This avoids needing a paid
+    # Render background worker for the demonstration; Render Free may sleep
+    # the whole process after inactivity.
+    if settings.telegram_bot_token:
+        try:
+            from telegram.ext import Application, CommandHandler, MessageHandler, filters
+            from app.bot import start, help_command, language, listing, handle_voice
+
+            tg = Application.builder().token(settings.telegram_bot_token).build()
+            tg.add_handler(CommandHandler("start", start))
+            tg.add_handler(CommandHandler("help", help_command))
+            tg.add_handler(CommandHandler("language", language))
+            tg.add_handler(CommandHandler(["suppliers", "products", "deliveries"], listing))
+            tg.add_handler(MessageHandler(filters.VOICE, handle_voice))
+            await tg.initialize()
+            await tg.updater.start_polling()
+            await tg.start()
+            app.state.telegram_application = tg
+            logger.info("Telegram bot polling started")
+        except Exception:
+            logger.exception("Telegram bot could not be started; API remains available")
+
+
+@app.on_event("shutdown")
+async def shutdown():
+    tg = getattr(app.state, "telegram_application", None)
+    if tg:
+        try:
+            await tg.updater.stop()
+            await tg.stop()
+            await tg.shutdown()
+        except Exception:
+            logger.exception("Telegram bot shutdown error")
+
 
 class SupplierIn(BaseModel):
     name: str = Field(min_length=1, max_length=200)
     contact: str | None = None
     phone: str | None = None
     email: str | None = None
+
+
 class ProductIn(BaseModel):
     name: str = Field(min_length=1, max_length=200)
     unit: str | None = None
     description: str | None = None
     price: Decimal | None = Field(default=None, ge=0)
+
+
 class DeliveryIn(BaseModel):
     supplier_id: int
     product_id: int
@@ -32,74 +77,220 @@ class DeliveryIn(BaseModel):
     delivery_date: date
     notes: str | None = None
 
+
 @app.get("/health")
-def health(): return {"status":"ok", "service":"Cloud Voice Assistant"}
+def health():
+    return {"status": "ok", "service": "Cloud Voice Assistant"}
+
+
+@app.get("/api/voice/status")
+def voice_status():
+    return {
+        "speech_to_text": bool(settings.groq_api_key),
+        "telegram_bot": bool(settings.telegram_bot_token),
+        "telegram_polling": getattr(app.state, "telegram_application", None) is not None,
+    }
+
+
+@app.post("/api/voice")
+async def web_voice_command(file: UploadFile = File(...), db: Session = Depends(get_db)):
+    if not settings.groq_api_key:
+        raise HTTPException(503, "GROQ_API_KEY is not configured")
+    audio = await file.read()
+    if not audio:
+        raise HTTPException(400, "Empty audio file")
+    if len(audio) > 25 * 1024 * 1024:
+        raise HTTPException(413, "Audio file exceeds 25 MB")
+    try:
+        recognized = await transcribe_voice(audio, filename=file.filename or "recording.webm",
+                                            content_type=file.content_type or "audio/webm")
+    except Exception as exc:
+        logger.exception("Groq transcription failed")
+        raise HTTPException(502, "Speech recognition failed. Check Groq API key and audio format.") from exc
+
+    if not recognized:
+        return {"recognized": "", "reply": "Не вдалося розпізнати мовлення. Спробуйте ще раз.", "command": None}
+
+    kind = detect_listing_command(recognized)
+    if kind:
+        # get_listing reads from the same PostgreSQL database used by the API.
+        reply = get_listing(kind, "uk")
+    else:
+        reply = (f"Я розпізнав: «{recognized}». Доступні команди: покажи постачальників, "
+                 "покажи товари, покажи поставки.")
+    return {"recognized": recognized, "reply": reply, "command": kind}
+
+
 @app.get("/api/suppliers")
-def list_suppliers(db: Session = Depends(get_db)): return db.scalars(select(Supplier).order_by(Supplier.id)).all()
+def list_suppliers(db: Session = Depends(get_db)):
+    return db.scalars(select(Supplier).order_by(Supplier.id)).all()
+
+
 @app.post("/api/suppliers", status_code=201)
 def add_supplier(payload: SupplierIn, db: Session = Depends(get_db)):
-    item=Supplier(**payload.model_dump()); db.add(item); db.commit(); db.refresh(item); return item
+    item = Supplier(**payload.model_dump())
+    db.add(item); db.commit(); db.refresh(item)
+    return item
+
+
 @app.get("/api/products")
-def list_products(db: Session = Depends(get_db)): return db.scalars(select(Product).order_by(Product.id)).all()
+def list_products(db: Session = Depends(get_db)):
+    return db.scalars(select(Product).order_by(Product.id)).all()
+
+
 @app.post("/api/products", status_code=201)
 def add_product(payload: ProductIn, db: Session = Depends(get_db)):
-    item=Product(**payload.model_dump()); db.add(item); db.commit(); db.refresh(item); return item
+    item = Product(**payload.model_dump())
+    db.add(item); db.commit(); db.refresh(item)
+    return item
+
+
 @app.get("/api/deliveries")
-def list_deliveries(db: Session = Depends(get_db)): return db.scalars(select(Delivery).order_by(Delivery.delivery_date.desc())).all()
+def list_deliveries(db: Session = Depends(get_db)):
+    return db.scalars(select(Delivery).order_by(Delivery.delivery_date.desc())).all()
+
+
 @app.post("/api/deliveries", status_code=201)
 def add_delivery(payload: DeliveryIn, db: Session = Depends(get_db)):
-    if not db.get(Supplier,payload.supplier_id): raise HTTPException(404,"Supplier not found")
-    if not db.get(Product,payload.product_id): raise HTTPException(404,"Product not found")
-    item=Delivery(**payload.model_dump()); db.add(item); db.commit(); db.refresh(item); return item
+    if not db.get(Supplier, payload.supplier_id):
+        raise HTTPException(404, "Supplier not found")
+    if not db.get(Product, payload.product_id):
+        raise HTTPException(404, "Product not found")
+    item = Delivery(**payload.model_dump())
+    db.add(item); db.commit(); db.refresh(item)
+    return item
+
+
 @app.put("/api/suppliers/{item_id}")
 def update_supplier(item_id: int, payload: SupplierIn, db: Session = Depends(get_db)):
     item = db.get(Supplier, item_id)
-    if not item: raise HTTPException(404, "Supplier not found")
-    for key, value in payload.model_dump().items(): setattr(item, key, value)
-    db.commit(); db.refresh(item); return item
+    if not item:
+        raise HTTPException(404, "Supplier not found")
+    for key, value in payload.model_dump().items():
+        setattr(item, key, value)
+    db.commit(); db.refresh(item)
+    return item
+
 
 @app.delete("/api/suppliers/{item_id}", status_code=204)
 def delete_supplier(item_id: int, db: Session = Depends(get_db)):
     item = db.get(Supplier, item_id)
-    if not item: raise HTTPException(404, "Supplier not found")
+    if not item:
+        raise HTTPException(404, "Supplier not found")
     db.delete(item)
-    try: db.commit()
+    try:
+        db.commit()
     except Exception:
         db.rollback()
         raise HTTPException(409, "Supplier is referenced by deliveries")
 
+
 @app.put("/api/products/{item_id}")
 def update_product(item_id: int, payload: ProductIn, db: Session = Depends(get_db)):
     item = db.get(Product, item_id)
-    if not item: raise HTTPException(404, "Product not found")
-    for key, value in payload.model_dump().items(): setattr(item, key, value)
-    db.commit(); db.refresh(item); return item
+    if not item:
+        raise HTTPException(404, "Product not found")
+    for key, value in payload.model_dump().items():
+        setattr(item, key, value)
+    db.commit(); db.refresh(item)
+    return item
+
 
 @app.delete("/api/products/{item_id}", status_code=204)
 def delete_product(item_id: int, db: Session = Depends(get_db)):
     item = db.get(Product, item_id)
-    if not item: raise HTTPException(404, "Product not found")
+    if not item:
+        raise HTTPException(404, "Product not found")
     db.delete(item)
-    try: db.commit()
+    try:
+        db.commit()
     except Exception:
         db.rollback()
         raise HTTPException(409, "Product is referenced by deliveries")
 
+
 @app.put("/api/deliveries/{item_id}")
 def update_delivery(item_id: int, payload: DeliveryIn, db: Session = Depends(get_db)):
     item = db.get(Delivery, item_id)
-    if not item: raise HTTPException(404, "Delivery not found")
+    if not item:
+        raise HTTPException(404, "Delivery not found")
     if not db.get(Supplier, payload.supplier_id) or not db.get(Product, payload.product_id):
         raise HTTPException(404, "Supplier or product not found")
-    for key, value in payload.model_dump().items(): setattr(item, key, value)
-    db.commit(); db.refresh(item); return item
+    for key, value in payload.model_dump().items():
+        setattr(item, key, value)
+    db.commit(); db.refresh(item)
+    return item
+
 
 @app.delete("/api/deliveries/{item_id}", status_code=204)
 def delete_delivery(item_id: int, db: Session = Depends(get_db)):
     item = db.get(Delivery, item_id)
-    if not item: raise HTTPException(404, "Delivery not found")
+    if not item:
+        raise HTTPException(404, "Delivery not found")
     db.delete(item); db.commit()
+
 
 @app.get("/", response_class=HTMLResponse)
 def dashboard():
-    return HTMLResponse('''<!doctype html><html lang="uk"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Voice Assistant</title><style>body{font:16px system-ui;margin:0;background:#f3f6fb;color:#172033}main{max-width:950px;margin:40px auto;padding:20px}header,.card{background:white;border-radius:16px;padding:22px;margin-bottom:16px;box-shadow:0 4px 20px #15284a12}header{display:flex;justify-content:space-between;gap:16px;align-items:center}section{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:14px}.num{font-size:30px;font-weight:700}select{padding:9px;border-radius:8px}@media(max-width:600px){main{margin:8px;padding:10px}header{align-items:flex-start;flex-direction:column}}</style></head><body><main><header><div><h1 id="title">Голосовий помічник</h1><div id="subtitle">Хмарна система обліку постачальників, товарів і поставок.</div></div><select id="lang"><option value="uk">Українська</option><option value="en">English</option></select></header><section><div class="card"><span id="s1">Постачальники</span><div class="num" id="suppliers">—</div></div><div class="card"><span id="s2">Товари</span><div class="num" id="products">—</div></div><div class="card"><span id="s3">Поставки</span><div class="num" id="deliveries">—</div></div></section><div class="card"><b id="status">Стан системи</b><p id="health">Перевірка...</p><a href="/docs">API documentation / Документація API</a></div></main><script>const d={uk:{title:'Голосовий помічник',subtitle:'Хмарна система обліку постачальників, товарів і поставок.',s1:'Постачальники',s2:'Товари',s3:'Поставки',status:'Стан системи'},en:{title:'Voice Assistant',subtitle:'Cloud system for managing suppliers, products and deliveries.',s1:'Suppliers',s2:'Products',s3:'Deliveries',status:'System status'}};document.getElementById('lang').onchange=e=>{for(const [k,v] of Object.entries(d[e.target.value]))document.getElementById(k).textContent=v};async function load(){for(const n of ['suppliers','products','deliveries']){try{const r=await fetch('/api/'+n);document.getElementById(n).textContent=(await r.json()).length}catch{document.getElementById(n).textContent='—'}}const h=await fetch('/health');document.getElementById('health').textContent=h.ok?'OK':'Unavailable'}load();</script></body></html>''')
+    return HTMLResponse("""<!doctype html>
+<html lang="uk"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Cloud Voice Assistant</title>
+<style>
+*{box-sizing:border-box}body{font:16px system-ui;margin:0;background:#f3f6fb;color:#172033}
+main{max-width:950px;margin:32px auto;padding:20px}header,.card{background:white;border-radius:16px;padding:22px;margin-bottom:16px;box-shadow:0 4px 20px #15284a12}
+header{display:flex;justify-content:space-between;gap:16px;align-items:center}section{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:14px}
+.num{font-size:30px;font-weight:700}select,button{padding:10px 14px;border-radius:9px;border:1px solid #ccd5e2}
+#record{background:#2457d6;color:white;border:0;font-weight:700;cursor:pointer;padding:14px 20px}
+#record:disabled{opacity:.55;cursor:wait}#voiceStatus{white-space:pre-wrap;line-height:1.5}.muted{color:#667085}
+@media(max-width:600px){main{margin:8px;padding:10px}header{align-items:flex-start;flex-direction:column}}
+</style></head><body><main>
+<header><div><h1 id="title">Голосовий помічник</h1><div id="subtitle">Хмарна система обліку постачальників, товарів і поставок.</div></div>
+<select id="lang"><option value="uk">Українська</option><option value="en">English</option></select></header>
+<section><div class="card"><span>Постачальники</span><div class="num" id="suppliers">—</div></div>
+<div class="card"><span>Товари</span><div class="num" id="products">—</div></div>
+<div class="card"><span>Поставки</span><div class="num" id="deliveries">—</div></div></section>
+<div class="card"><h2>Голосове керування</h2>
+<p class="muted">Натисніть кнопку, промовте команду та натисніть повторно для завершення запису.</p>
+<button id="record">🎙 Почати запис</button><p id="voiceStatus" role="status">Готовий до запису.</p>
+<p class="muted">Приклади: «Покажи постачальників», «Покажи товари», «Покажи поставки».</p></div>
+<div class="card"><b>Стан системи</b><p id="health">Перевірка...</p><a href="/docs">API documentation / Документація API</a></div>
+</main>
+<script>
+let recorder=null, chunks=[], recording=false;
+const button=document.getElementById('record'), statusEl=document.getElementById('voiceStatus');
+async function load(){
+ for(const n of ['suppliers','products','deliveries']){try{const r=await fetch('/api/'+n);document.getElementById(n).textContent=(await r.json()).length}catch{document.getElementById(n).textContent='—'}}
+ try{const h=await fetch('/health');document.getElementById('health').textContent=h.ok?'API: OK':'API недоступний'}catch{document.getElementById('health').textContent='API недоступний'}
+}
+button.onclick=async()=>{
+ if(!recording){
+  if(!navigator.mediaDevices?.getUserMedia||!window.MediaRecorder){statusEl.textContent='Браузер не підтримує запис аудіо. Спробуйте Chrome або Edge.';return}
+  try{
+   const stream=await navigator.mediaDevices.getUserMedia({audio:true});
+   const mime=['audio/webm;codecs=opus','audio/webm','audio/ogg;codecs=opus'].find(t=>MediaRecorder.isTypeSupported(t));
+   recorder=new MediaRecorder(stream,mime?{mimeType:mime}:{});
+   chunks=[];recorder.ondataavailable=e=>{if(e.data.size)chunks.push(e.data)};
+   recorder.onstop=async()=>{
+    stream.getTracks().forEach(t=>t.stop());
+    const blob=new Blob(chunks,{type:recorder.mimeType||'audio/webm'});
+    await sendAudio(blob);
+   };
+   recorder.start();recording=true;button.textContent='■ Завершити запис';statusEl.textContent='Слухаю… Говоріть українською.';
+  }catch(e){statusEl.textContent='Немає доступу до мікрофона. Дозвольте доступ у браузері.'}
+ }else{recording=false;button.disabled=true;button.textContent='Обробка…';recorder.stop()}
+};
+async function sendAudio(blob){
+ try{
+  const ext=blob.type.includes('ogg')?'ogg':'webm';const form=new FormData();
+  form.append('file',blob,'recording.'+ext);
+  statusEl.textContent='Розпізнаю мовлення та виконую команду…';
+  const response=await fetch('/api/voice',{method:'POST',body:form});
+  const data=await response.json();if(!response.ok)throw new Error(data.detail||'Помилка обробки');
+  statusEl.textContent='Розпізнано: '+(data.recognized||'—')+'\n\nРезультат: '+data.reply;
+  if('speechSynthesis' in window){speechSynthesis.cancel();const utterance=new SpeechSynthesisUtterance(data.reply);utterance.lang='uk-UA';speechSynthesis.speak(utterance)}
+  if(data.command)load();
+ }catch(e){statusEl.textContent='Помилка: '+e.message}
+ finally{button.disabled=false;button.textContent='🎙 Почати запис'}
+}
+load();setInterval(load,300000);
+</script></body></html>""")
