@@ -148,7 +148,7 @@ async def handle_voice(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not recognized:
             reply = "Не вдалося розпізнати мовлення. Спробуйте ще раз." if lang == "uk" else "I couldn't recognize the speech. Please try again."
         else:
-            reply = process_voice_command(recognized, lang)
+            reply = process_voice_command(recognized, lang, f"telegram:{update.effective_user.id}")
         await status.edit_text(("Розпізнано: " if lang == "uk" else "Recognized: ") + (recognized or "—"))
         await update.message.reply_text(reply)
         await send_spoken_reply(update, reply, lang)
