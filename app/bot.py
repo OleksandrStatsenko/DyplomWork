@@ -196,7 +196,141 @@ def _field(text: str, *labels):
     return None
 
 
-def process_voice_command(text: str, lang: str = "uk"):
+# Per-user conversational state. Pending destructive actions are never committed
+# until the user explicitly confirms them.
+VOICE_SESSIONS = {}
+
+def _norm(text):
+    return " ".join(text.lower().strip().split())
+
+def process_voice_command(text: str, lang: str = "uk", session_id: str = "default"):
+    value = text.strip()
+    low = _norm(value)
+    state = VOICE_SESSIONS.get(session_id)
+
+    if low in ("скасуй", "скасувати", "відміна", "cancel", "stop"):
+        VOICE_SESSIONS.pop(session_id, None)
+        return "Дію скасовано. Нічого не змінено."
+
+    if state and state.get("step") == "confirm_delete":
+        if low in ("так", "підтверджую", "підтвердити", "yes", "confirm"):
+            model = state["model"]
+            item_id = state["id"]
+            with SessionLocal() as db:
+                item = db.get(model, item_id)
+                if not item:
+                    VOICE_SESSIONS.pop(session_id, None)
+                    return "Запис уже не існує."
+                db.delete(item)
+                try:
+                    db.commit()
+                    VOICE_SESSIONS.pop(session_id, None)
+                    return f"Підтверджено. Запис з ID {item_id} видалено."
+                except Exception:
+                    db.rollback()
+                    VOICE_SESSIONS.pop(session_id, None)
+                    return "Не вдалося видалити запис: він може використовуватися в інших поставках."
+        if low in ("ні", "скасувати", "no"):
+            VOICE_SESSIONS.pop(session_id, None)
+            return "Видалення скасовано. Запис залишився без змін."
+        return "Будь ласка, скажіть «так» для підтвердження або «ні» для скасування видалення."
+
+    # Guided multi-turn creation and editing.
+    if state and state.get("step", "").startswith("collect_"):
+        step = state["step"]
+        data = state.setdefault("data", {})
+        if step == "collect_supplier_name":
+            data["name"] = value
+            VOICE_SESSIONS[session_id] = {"step":"collect_supplier_phone","data":data}
+            return "Назву записано. Назвіть телефон постачальника або скажіть «пропустити»."
+        if step == "collect_supplier_phone":
+            data["phone"] = None if low == "пропустити" else value
+            VOICE_SESSIONS[session_id] = {"step":"collect_supplier_email","data":data}
+            return "Тепер назвіть email або скажіть «пропустити»."
+        if step == "collect_supplier_email":
+            data["email"] = None if low == "пропустити" else value
+            with SessionLocal() as db:
+                item = Supplier(name=data["name"][:200], phone=data.get("phone"), email=data.get("email"))
+                db.add(item); db.commit(); db.refresh(item)
+            VOICE_SESSIONS.pop(session_id, None)
+            return f"Постачальника додано. ID: {item.id}."
+        if step == "collect_product_name":
+            data["name"] = value
+            VOICE_SESSIONS[session_id] = {"step":"collect_product_price","data":data}
+            return "Назву записано. Назвіть ціну числом або скажіть «пропустити»."
+        if step == "collect_product_price":
+            try:
+                price = None if low == "пропустити" else Decimal(value.replace(",", "."))
+                if price is not None and price < 0: raise InvalidOperation
+            except InvalidOperation:
+                return "Ціна має бути невід'ємним числом. Повторіть або скажіть «пропустити»."
+            data["price"] = price
+            VOICE_SESSIONS[session_id] = {"step":"collect_product_unit","data":data}
+            return "Назвіть одиницю виміру або скажіть «пропустити»."
+        if step == "collect_product_unit":
+            data["unit"] = None if low == "пропустити" else value
+            with SessionLocal() as db:
+                item = Product(name=data["name"][:200], price=data.get("price"), unit=data.get("unit"))
+                db.add(item); db.commit(); db.refresh(item)
+            VOICE_SESSIONS.pop(session_id, None)
+            return f"Продукт додано. ID: {item.id}."
+        if step == "collect_delivery_supplier":
+            try: sid = int(value)
+            except ValueError: return "Назвіть числовий ID постачальника."
+            with SessionLocal() as db:
+                if not db.get(Supplier, sid): return "Такого постачальника не знайдено. Назвіть ID ще раз."
+            data["supplier_id"] = sid
+            VOICE_SESSIONS[session_id] = {"step":"collect_delivery_product","data":data}
+            return "Назвіть ID продукту."
+        if step == "collect_delivery_product":
+            try: pid = int(value)
+            except ValueError: return "Назвіть числовий ID продукту."
+            with SessionLocal() as db:
+                if not db.get(Product, pid): return "Такого продукту не знайдено. Назвіть ID ще раз."
+            data["product_id"] = pid
+            VOICE_SESSIONS[session_id] = {"step":"collect_delivery_quantity","data":data}
+            return "Назвіть кількість."
+        if step == "collect_delivery_quantity":
+            try:
+                qty = Decimal(value.replace(",", "."))
+                if qty <= 0: raise InvalidOperation
+            except InvalidOperation: return "Кількість має бути додатним числом. Повторіть."
+            data["quantity"] = qty
+            with SessionLocal() as db:
+                item = Delivery(supplier_id=data["supplier_id"], product_id=data["product_id"], quantity=qty, delivery_date=date.today())
+                db.add(item); db.commit(); db.refresh(item)
+            VOICE_SESSIONS.pop(session_id, None)
+            return f"Поставку додано. ID: {item.id}. Дата: {date.today().isoformat()}."
+
+    # Start guided flows.
+    if any(x in low for x in ("додай постачальника", "додати постачальника", "add supplier")):
+        VOICE_SESSIONS[session_id] = {"step":"collect_supplier_name","data":{}}
+        return "Починаємо додавання постачальника. Назвіть його назву."
+    if any(x in low for x in ("додай продукт", "додати продукт", "додай товар", "додати товар", "add product")):
+        VOICE_SESSIONS[session_id] = {"step":"collect_product_name","data":{}}
+        return "Починаємо додавання продукту. Назвіть його назву."
+    if any(x in low for x in ("додай поставку", "додати поставку", "add delivery")):
+        VOICE_SESSIONS[session_id] = {"step":"collect_delivery_supplier","data":{}}
+        return "Починаємо оформлення поставки. Назвіть ID постачальника."
+
+    delete_targets = [
+        (("видали постачальника", "видалити постачальника", "delete supplier"), Supplier, "постачальника"),
+        (("видали продукт", "видалити продукт", "видали товар", "видалити товар", "delete product"), Product, "продукт"),
+        (("видали поставку", "видалити поставку", "delete delivery"), Delivery, "поставку"),
+    ]
+    for phrases, model, label in delete_targets:
+        if any(p in low for p in phrases):
+            match = re.search(r"(\\d+)", value)
+            if not match: return f"Назвіть ID {label}."
+            item_id = int(match.group(1))
+            with SessionLocal() as db:
+                item = db.get(model, item_id)
+                if not item: return f"Запис з ID {item_id} не знайдено."
+                details = getattr(item, "name", None) or f"ID {item_id}"
+            VOICE_SESSIONS[session_id] = {"step":"confirm_delete","model":model,"id":item_id}
+            return f"Увага! Ви хочете видалити {label} «{details}» (ID {item_id}). Це незворотна дія. Скажіть «так» для підтвердження або «ні» для скасування."
+
+
     """Execute a deliberately limited, deterministic set of voice intents."""
     value = text.strip()
     low = value.lower()
