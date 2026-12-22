@@ -446,21 +446,29 @@ def process_voice_command(text: str, lang: str = "uk", session_id: str = "defaul
     if any(p in low for p in ("скасуй", "скасувати", "cancel")):
         return "Активної голосової операції немає."
     if any(p in low for p in ("питання", "запитай", "ask", "поясни", "що таке")):
-        if not settings.openrouter_api_key:
-            return "GPT недоступний: OPENROUTER_API_KEY не налаштовано."
+        if not settings.gemini_api_key:
+            return "Gemini недоступний: GEMINI_API_KEY не налаштовано в Render."
         try:
             import httpx
+            endpoint = f"https://generativelanguage.googleapis.com/v1beta/models/{settings.gemini_model}:generateContent"
             response = httpx.post(
-                "https://openrouter.ai/api/v1/chat/completions",
-                headers={"Authorization": f"Bearer {settings.openrouter_api_key}", "Content-Type": "application/json"},
-                json={"model": settings.openrouter_model, "messages":[
-                    {"role":"system","content":"Відповідай коротко українською. Ти голосовий помічник системи обліку постачальників, продуктів і поставок."},
-                    {"role":"user","content":value}
-                ]}, timeout=45
+                endpoint,
+                headers={"x-goog-api-key": settings.gemini_api_key, "Content-Type": "application/json"},
+                json={
+                    "systemInstruction": {
+                        "parts": [{"text": "Відповідай коротко українською. Ти голосовий помічник системи обліку постачальників, продуктів і поставок."}]
+                    },
+                    "contents": [{"role": "user", "parts": [{"text": value}]}],
+                    "generationConfig": {"temperature": 0.4, "maxOutputTokens": 700}
+                },
+                timeout=45
             )
             response.raise_for_status()
-            return response.json()["choices"][0]["message"]["content"].strip()
-        except Exception:
-            return "Не вдалося отримати відповідь GPT. Перевірте налаштування OpenRouter."
+            payload = response.json()
+            parts = payload.get("candidates", [{}])[0].get("content", {}).get("parts", [])
+            answer = " ".join(part.get("text", "") for part in parts if part.get("text"))
+            return answer.strip() or "Gemini не повернув текстової відповіді."
+        except Exception as exc:
+            return f"Не вдалося отримати відповідь Gemini. Перевірте GEMINI_API_KEY та доступність моделі. Деталі: {str(exc)[:180]}"
     return ("Команду не розпізнано. Спробуйте: покажи постачальників; додай постачальника; "
             "додай продукт; додай поставку; видали постачальника ID; редагуй продукт ID; запитай GPT.")
