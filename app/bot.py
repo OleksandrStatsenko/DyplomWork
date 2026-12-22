@@ -471,18 +471,27 @@ def process_voice_command(text: str, lang: str = "uk", session_id: str = "defaul
         try:
             import httpx
             endpoint = f"https://generativelanguage.googleapis.com/v1beta/models/{settings.gemini_model}:generateContent"
-            response = httpx.post(
-                endpoint,
-                headers={"x-goog-api-key": settings.gemini_api_key, "Content-Type": "application/json"},
-                json={
-                    "systemInstruction": {
-                        "parts": [{"text": "Відповідай коротко українською. Ти голосовий помічник системи обліку постачальників, продуктів і поставок."}]
-                    },
-                    "contents": [{"role": "user", "parts": [{"text": value}]}],
-                    "generationConfig": {"temperature": 0.4, "maxOutputTokens": 700}
+            request_body = {
+                "systemInstruction": {
+                    "parts": [{"text": "Відповідай коротко українською. Ти голосовий помічник системи обліку постачальників, продуктів і поставок."}]
                 },
-                timeout=45
-            )
+                "contents": [{"role": "user", "parts": [{"text": value}]}],
+                "generationConfig": {"temperature": 0.4, "maxOutputTokens": 700}
+            }
+            # Retry transient provider overloads with bounded exponential backoff.
+            response = None
+            for attempt in range(3):
+                response = httpx.post(
+                    endpoint,
+                    headers={"x-goog-api-key": settings.gemini_api_key, "Content-Type": "application/json"},
+                    json=request_body,
+                    timeout=60
+                )
+                if response.status_code not in (429, 500, 502, 503, 504):
+                    break
+                if attempt < 2:
+                    import time
+                    time.sleep(2 ** attempt)
             response.raise_for_status()
             payload = response.json()
             parts = payload.get("candidates", [{}])[0].get("content", {}).get("parts", [])
