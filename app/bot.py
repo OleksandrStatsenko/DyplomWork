@@ -148,15 +148,7 @@ async def handle_voice(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not recognized:
             reply = "Не вдалося розпізнати мовлення. Спробуйте ще раз." if lang == "uk" else "I couldn't recognize the speech. Please try again."
         else:
-            kind = detect_listing_command(recognized)
-            if kind:
-                reply = get_listing(kind, lang)
-            else:
-                reply = (
-                    f"Я розпізнав: «{recognized}». Поки що доступні голосові команди для перегляду постачальників, товарів і поставок."
-                    if lang == "uk" else
-                    f"I heard: “{recognized}”. For now, voice commands can list suppliers, products and deliveries."
-                )
+            reply = process_voice_command(recognized, lang)
         await status.edit_text(("Розпізнано: " if lang == "uk" else "Recognized: ") + (recognized or "—"))
         await update.message.reply_text(reply)
         await send_spoken_reply(update, reply, lang)
@@ -184,3 +176,157 @@ def main():
 
 if __name__ == "__main__":
     main()
+
+
+import re
+from datetime import date
+from decimal import Decimal, InvalidOperation
+
+
+def _voice_id(text: str):
+    match = re.search(r"(?:номер|id|ідентифікатор)?\\s*(\\d+)\\s*$", text.strip(), re.I)
+    return int(match.group(1)) if match else None
+
+
+def _field(text: str, *labels):
+    for label in labels:
+        m = re.search(r"(?:^|[,;]\\s*|\\s+)" + label + r"\\s*[:=]?\\s*(.+?)(?=\\s+(?:телефон|phone|email|пошта|ціна|price|одиниц|unit|кількість|quantity|дата|date|постачальник|supplier|товар|product)\\s*[:=]?|[,;]|$)", text, re.I)
+        if m:
+            return m.group(1).strip()
+    return None
+
+
+def process_voice_command(text: str, lang: str = "uk"):
+    """Execute a deliberately limited, deterministic set of voice intents."""
+    value = text.strip()
+    low = value.lower()
+    with SessionLocal() as db:
+        # Read/list commands
+        kind = detect_listing_command(value)
+        if kind and any(w in low for w in ("покажи", "список", "переглянь", "show", "list", "view")):
+            return get_listing(kind, lang)
+
+        # Delete commands require an explicit numeric record ID.
+        delete_map = [
+            (("видали постачальника", "видалити постачальника", "delete supplier"), Supplier, "постачальника"),
+            (("видали продукт", "видалити продукт", "видали товар", "видалити товар", "delete product"), Product, "продукт"),
+            (("видали поставку", "видалити поставку", "delete delivery"), Delivery, "поставку"),
+        ]
+        for phrases, model, label in delete_map:
+            if any(p in low for p in phrases):
+                item_id = _voice_id(value)
+                if not item_id:
+                    return f"Назвіть ID {label}, наприклад: «видали {label} 12»."
+                item = db.get(model, item_id)
+                if not item:
+                    return f"Запис з ID {item_id} не знайдено."
+                db.delete(item)
+                try:
+                    db.commit()
+                    return f"Запис {label} з ID {item_id} видалено."
+                except Exception:
+                    db.rollback()
+                    return "Не вдалося видалити запис: він може використовуватися в інших поставках."
+
+        # Add supplier: "додай постачальника назва Acme телефон ... email ..."
+        if any(p in low for p in ("додай постачальника", "додати постачальника", "add supplier")):
+            name = _field(value, "назва", "name") or re.sub(r"(?i)^.*?(?:додай|додати|add)\\s+постачальника?\\s*", "", value).strip()
+            phone = _field(value, "телефон", "phone")
+            email = _field(value, "email", "пошта")
+            name = re.split(r"(?i)\\s+(?:телефон|phone|email|пошта)\\b", name)[0].strip(" ,.;")
+            if not name:
+                return "Назвіть постачальника. Наприклад: «Додай постачальника назва ТОВ Альфа телефон 0501234567»."
+            item = Supplier(name=name[:200], phone=phone[:50] if phone else None, email=email[:254] if email else None)
+            db.add(item); db.commit(); db.refresh(item)
+            return f"Постачальника «{item.name}» додано. ID: {item.id}."
+
+        # Add product
+        if any(p in low for p in ("додай продукт", "додати продукт", "додай товар", "додати товар", "add product")):
+            name = _field(value, "назва", "name") or re.sub(r"(?i)^.*?(?:додай|додати|add)\\s+(?:продукт|товар)\\s*", "", value).strip()
+            name = re.split(r"(?i)\\s+(?:ціна|price|одиниц|unit)\\b", name)[0].strip(" ,.;")
+            unit = _field(value, "одиниця", "одиниці", "unit")
+            price_text = _field(value, "ціна", "price")
+            if not name:
+                return "Назвіть продукт. Наприклад: «Додай продукт назва Молоко ціна 45 одиниця літр»."
+            try:
+                price = Decimal(price_text.replace(",", ".")) if price_text else None
+            except InvalidOperation:
+                return "Не розпізнав ціну. Назвіть її числом."
+            item = Product(name=name[:200], unit=unit[:40] if unit else None, price=price)
+            db.add(item); db.commit(); db.refresh(item)
+            return f"Продукт «{item.name}» додано. ID: {item.id}."
+
+        # Add delivery, using existing supplier/product IDs to avoid ambiguous names.
+        if any(p in low for p in ("додай поставку", "додати поставку", "add delivery")):
+            supplier = _field(value, "постачальник", "supplier")
+            product = _field(value, "товар", "продукт", "product")
+            quantity = _field(value, "кількість", "quantity")
+            delivery_date = _field(value, "дата", "date")
+            try:
+                sid, pid = int(supplier), int(product)
+                qty = Decimal(quantity.replace(",", "."))
+                ddate = date.fromisoformat(delivery_date) if delivery_date else date.today()
+            except (TypeError, ValueError, InvalidOperation):
+                return "Для поставки назвіть ID постачальника, ID продукту та кількість. Дату можна вказати у форматі РРРР-ММ-ДД."
+            if not db.get(Supplier, sid) or not db.get(Product, pid):
+                return "Не знайдено постачальника або продукт із вказаним ID."
+            item = Delivery(supplier_id=sid, product_id=pid, quantity=qty, delivery_date=ddate)
+            db.add(item); db.commit(); db.refresh(item)
+            return f"Поставку додано. ID: {item.id}."
+
+        # Edits are explicit and field-limited.
+        edit_map = [
+            (("редагуй постачальника", "зміни постачальника", "edit supplier"), Supplier, "supplier"),
+            (("редагуй продукт", "зміни продукт", "редагуй товар", "edit product"), Product, "product"),
+            (("редагуй поставку", "зміни поставку", "edit delivery"), Delivery, "delivery"),
+        ]
+        for phrases, model, label in edit_map:
+            if any(p in low for p in phrases):
+                item_id = _voice_id(value)
+                item = db.get(model, item_id) if item_id else None
+                if not item:
+                    return "Назвіть ID запису наприкінці команди."
+                changed = False
+                name = _field(value, "назва", "name")
+                phone = _field(value, "телефон", "phone")
+                email = _field(value, "email", "пошта")
+                price = _field(value, "ціна", "price")
+                quantity = _field(value, "кількість", "quantity")
+                if isinstance(item, (Supplier, Product)) and name:
+                    item.name = name[:200]; changed = True
+                if isinstance(item, Supplier) and phone:
+                    item.phone = phone[:50]; changed = True
+                if isinstance(item, Supplier) and email:
+                    item.email = email[:254]; changed = True
+                if isinstance(item, Product) and price:
+                    try: item.price = Decimal(price.replace(",", ".")); changed = True
+                    except InvalidOperation: return "Некоректне значення ціни."
+                if isinstance(item, Delivery) and quantity:
+                    try: item.quantity = Decimal(quantity.replace(",", ".")); changed = True
+                    except InvalidOperation: return "Некоректна кількість."
+                if not changed:
+                    return "Не почув нових значень. Додайте назву, телефон, email, ціну або кількість до команди."
+                db.commit()
+                return f"Запис з ID {item_id} оновлено."
+
+    if any(p in low for p in ("скасуй", "скасувати", "cancel")):
+        return "Активної голосової операції немає."
+    if any(p in low for p in ("питання", "запитай", "ask", "поясни", "що таке")):
+        if not settings.openrouter_api_key:
+            return "GPT недоступний: OPENROUTER_API_KEY не налаштовано."
+        try:
+            import httpx
+            response = httpx.post(
+                "https://openrouter.ai/api/v1/chat/completions",
+                headers={"Authorization": f"Bearer {settings.openrouter_api_key}", "Content-Type": "application/json"},
+                json={"model": settings.openrouter_model, "messages":[
+                    {"role":"system","content":"Відповідай коротко українською. Ти голосовий помічник системи обліку постачальників, продуктів і поставок."},
+                    {"role":"user","content":value}
+                ]}, timeout=45
+            )
+            response.raise_for_status()
+            return response.json()["choices"][0]["message"]["content"].strip()
+        except Exception:
+            return "Не вдалося отримати відповідь GPT. Перевірте налаштування OpenRouter."
+    return ("Команду не розпізнано. Спробуйте: покажи постачальників; додай постачальника; "
+            "додай продукт; додай поставку; видали постачальника ID; редагуй продукт ID; запитай GPT.")
