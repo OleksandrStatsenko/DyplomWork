@@ -264,7 +264,7 @@ header{display:flex;justify-content:space-between;gap:16px;align-items:center}se
 <div class="card"><span>Товари</span><div class="num" id="products">—</div></div>
 <div class="card"><span>Поставки</span><div class="num" id="deliveries">—</div></div></section>
 <div class="card"><h2>Голосове керування</h2>
-<p class="muted">Натисніть кнопку, промовте команду та натисніть повторно для завершення запису.</p>
+<p class="muted">Для активації скажіть «Окей, Алекс», потім промовте команду. Щоб переглянути підказку, скажіть «Покажи список команд».</p>
 <button id="record">🎙 Почати запис</button><p id="voiceStatus" role="status">Готовий до запису.</p>
 <p class="muted">Приклади: «Покажи постачальників»; «Додай постачальника назва ТОВ Альфа телефон 0501234567»; «Додай продукт назва Молоко ціна 45 одиниця літр»; «Додай поставку постачальник 1 продукт 2 кількість 5 дата 2026-12-22»; «Видали продукт 2»; «Редагуй продукт 2 назва Сир»; «Запитай GPT що таке FastAPI».</p></div>
 <div class="card"><b>Стан системи</b><p id="health">Перевірка...</p><a href="/docs">API documentation / Документація API</a></div>
