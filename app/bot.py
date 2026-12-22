@@ -184,16 +184,25 @@ from decimal import Decimal, InvalidOperation
 
 
 def _voice_id(text: str):
-    match = re.search(r"(?:номер|id|ідентифікатор)?\\s*(\\d+)\\s*$", text.strip(), re.I)
+    # Accept numeric ID at the end, including punctuation added by speech recognition.
+    cleaned = text.strip().rstrip(" .,!?:;")
+    match = re.search(r"(?:\\b(?:номер|id|ідентифікатор)\\s*)?(\\d+)\\s*$", cleaned, re.I)
     return int(match.group(1)) if match else None
 
 
 def _field(text: str, *labels):
-    for label in labels:
-        m = re.search(r"(?:^|[,;]\\s*|\\s+)" + label + r"\\s*[:=]?\\s*(.+?)(?=\\s+(?:телефон|phone|email|пошта|ціна|price|одиниц|unit|кількість|quantity|дата|date|постачальник|supplier|товар|product)\\s*[:=]?|[,;]|$)", text, re.I)
-        if m:
-            return m.group(1).strip()
-    return None
+    # Extract a field value until the next recognized field label or separator.
+    all_labels = (
+        "телефон", "phone", "email", "пошта", "ціна", "price",
+        "одиниця", "одиниці", "unit", "кількість", "quantity",
+        "дата", "date", "постачальник", "supplier", "товар", "product",
+        "назва", "name"
+    )
+    label_pattern = "|".join(re.escape(label) for label in all_labels)
+    requested = "|".join(re.escape(label) for label in labels)
+    pattern = rf"(?:^|[,;]\\s*|\\s)(?:{requested})\\s*[:=]?\\s*(.+?)(?=\\s+(?:{label_pattern})\\s*[:=]?|[,;]|$)"
+    match = re.search(pattern, text, re.I)
+    return match.group(1).strip() if match else None
 
 
 # Per-user conversational state. Pending destructive actions are never committed
