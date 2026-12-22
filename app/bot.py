@@ -268,6 +268,54 @@ def process_voice_command(text: str, lang: str = "uk", session_id: str = "defaul
     if state and state.get("step", "").startswith("collect_"):
         step = state["step"]
         data = state.setdefault("data", {})
+
+        if step == "collect_edit_field":
+            model = state["model"]
+            allowed = {
+                Supplier: {"назва": "name", "ім'я": "name", "телефон": "phone", "номер телефону": "phone", "email": "email", "пошта": "email"},
+                Product: {"назва": "name", "ціна": "price", "одиниця": "unit", "одиниця виміру": "unit"},
+                Delivery: {"кількість": "quantity"},
+            }
+            field = allowed.get(model, {}).get(low)
+            if not field:
+                choices = "назву, телефон або email" if model is Supplier else ("назву, ціну або одиницю виміру" if model is Product else "кількість")
+                return f"Для цього запису можна змінити {choices}. Назвіть поле."
+            VOICE_SESSIONS[session_id] = {
+                "step": "collect_edit_value", "model": model,
+                "id": state["id"], "field": field
+            }
+            return "Назвіть нове значення."
+        if step == "collect_edit_value":
+            model, item_id, field = state["model"], state["id"], state["field"]
+            with SessionLocal() as db:
+                item = db.get(model, item_id)
+                if not item:
+                    VOICE_SESSIONS.pop(session_id, None)
+                    return f"Запис з ID {item_id} не знайдено."
+                try:
+                    if field == "name":
+                        item.name = value[:200]
+                    elif field == "phone":
+                        item.phone = value[:50]
+                    elif field == "email":
+                        item.email = value[:254]
+                    elif field == "unit":
+                        item.unit = value[:40]
+                    elif field == "price":
+                        parsed = Decimal(value.replace(",", "."))
+                        if parsed < 0:
+                            raise InvalidOperation
+                        item.price = parsed
+                    elif field == "quantity":
+                        parsed = Decimal(value.replace(",", "."))
+                        if parsed <= 0:
+                            raise InvalidOperation
+                        item.quantity = parsed
+                    db.commit()
+                except (InvalidOperation, ValueError):
+                    return "Некоректне значення. Повторіть ще раз."
+            VOICE_SESSIONS.pop(session_id, None)
+            return f"Запис з ID {item_id} успішно оновлено."
         if step == "collect_supplier_name":
             data["name"] = value
             VOICE_SESSIONS[session_id] = {"step":"collect_supplier_phone","data":data}
@@ -468,7 +516,9 @@ def process_voice_command(text: str, lang: str = "uk", session_id: str = "defaul
                     try: item.quantity = Decimal(quantity.replace(",", ".")); changed = True
                     except InvalidOperation: return "Некоректна кількість."
                 if not changed:
-                    return "Не почув нових значень. Додайте назву, телефон, email, ціну або кількість до команди."
+                    choices = "назву, телефон або email" if model is Supplier else ("назву, ціну або одиницю виміру" if model is Product else "кількість")
+                    VOICE_SESSIONS[session_id] = {"step": "collect_edit_field", "model": model, "id": item_id}
+                    return f"Запис з ID {item_id} знайдено. Що саме змінити: {choices}?"
                 db.commit()
                 return f"Запис з ID {item_id} оновлено."
 
