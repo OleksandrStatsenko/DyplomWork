@@ -270,47 +270,96 @@ header{display:flex;justify-content:space-between;gap:16px;align-items:center}se
 <div class="card"><b>Стан системи</b><p id="health">Перевірка...</p><a href="/docs">API documentation / Документація API</a></div>
 </main>
 <script>
-let recorder=null, chunks=[], recording=false;
+let recorder=null, chunks=[], recording=false, wakeEnabled=false, wakeRecognition=null, wakeBusy=false;
 const button=document.getElementById('record'), statusEl=document.getElementById('voiceStatus');
+const wakeButton=document.createElement('button');
+wakeButton.id='wakeToggle';wakeButton.textContent='🎙 Увімкнути «Алекс»';
+wakeButton.style.marginLeft='10px';
+button.insertAdjacentElement('afterend',wakeButton);
+function speechApi(){return window.SpeechRecognition||window.webkitSpeechRecognition}
+function startWakeRecognition(){
+ const Speech=speechApi();
+ if(!wakeEnabled||recording||wakeBusy||!Speech)return;
+ try{
+  wakeRecognition=new Speech();
+  wakeRecognition.lang='uk-UA';
+  wakeRecognition.continuous=true;
+  wakeRecognition.interimResults=true;
+  wakeRecognition.onresult=(event)=>{
+   let heard='';
+   for(let i=event.resultIndex;i<event.results.length;i++)heard+=event.results[i][0].transcript+' ';
+   if(/\\b(алекс|алексе|алексі|alex)\\b/i.test(heard)){
+    wakeBusy=true;
+    statusEl.textContent='Почув «Алекс». Слухаю команду…';
+    wakeRecognition.stop();
+    setTimeout(()=>startRecording(true),250);
+   }
+  };
+  wakeRecognition.onerror=(event)=>{
+   if(event.error==='not-allowed'||event.error==='service-not-allowed'){
+    wakeEnabled=false;wakeBusy=false;wakeButton.textContent='🎙 Увімкнути «Алекс»';
+    statusEl.textContent='Дозвольте доступ до мікрофона та розпізнавання мовлення в браузері.';
+   }
+  };
+  wakeRecognition.onend=()=>{if(wakeEnabled&&!recording&&!wakeBusy)setTimeout(startWakeRecognition,500)};
+  wakeRecognition.start();
+ }catch(e){statusEl.textContent='Не вдалося запустити режим «Алекс»: '+e.message}
+}
+wakeButton.onclick=()=>{
+ if(wakeEnabled){
+  wakeEnabled=false;wakeBusy=false;
+  if(wakeRecognition)wakeRecognition.stop();
+  wakeButton.textContent='🎙 Увімкнути «Алекс»';
+  statusEl.textContent='Режим активації вимкнено.';
+ }else{
+  if(!speechApi()){statusEl.textContent='Ваш браузер не підтримує активацію фразою. Спробуйте Chrome або Edge.';return}
+  wakeEnabled=true;wakeButton.textContent='⏹ Вимкнути «Алекс»';
+  statusEl.textContent='Режим очікування увімкнено. Скажіть «Алекс».';
+  startWakeRecognition();
+ }
+};
 async function load(){
  for(const n of ['suppliers','products','deliveries']){try{const r=await fetch('/api/'+n);document.getElementById(n).textContent=(await r.json()).length}catch{document.getElementById(n).textContent='—'}}
  try{const h=await fetch('/health');document.getElementById('health').textContent=h.ok?'API: OK':'API недоступний'}catch{document.getElementById('health').textContent='API недоступний'}
 }
-button.onclick=async()=>{
- if(!recording){
-  if(!navigator.mediaDevices?.getUserMedia||!window.MediaRecorder){statusEl.textContent='Браузер не підтримує запис аудіо. Спробуйте Chrome або Edge.';return}
-  try{
-   const stream=await navigator.mediaDevices.getUserMedia({audio:true});
-   const mime=['audio/webm;codecs=opus','audio/webm','audio/ogg;codecs=opus'].find(t=>MediaRecorder.isTypeSupported(t));
-   recorder=new MediaRecorder(stream,mime?{mimeType:mime}:{});
-   chunks=[];recorder.ondataavailable=e=>{if(e.data.size)chunks.push(e.data)};
-   recorder.onstop=async()=>{
-    stream.getTracks().forEach(t=>t.stop());
-    const blob=new Blob(chunks,{type:recorder.mimeType||'audio/webm'});
-    await sendAudio(blob);
-   };
-   recorder.start();recording=true;button.textContent='■ Завершити запис';statusEl.textContent='Слухаю… Говоріть українською.';
-  }catch(e){statusEl.textContent='Немає доступу до мікрофона. Дозвольте доступ у браузері.'}
- }else{recording=false;button.disabled=true;button.textContent='Обробка…';recorder.stop()}
+async function startRecording(fromWake=false){
+ if(recording)return;
+ if(!navigator.mediaDevices?.getUserMedia||!window.MediaRecorder){statusEl.textContent='Браузер не підтримує запис аудіо. Спробуйте Chrome або Edge.';wakeBusy=false;return}
+ try{
+  const stream=await navigator.mediaDevices.getUserMedia({audio:true});
+  const mime=['audio/webm;codecs=opus','audio/webm','audio/ogg;codecs=opus'].find(t=>MediaRecorder.isTypeSupported(t));
+  recorder=new MediaRecorder(stream,mime?{mimeType:mime}:{});
+  chunks=[];recorder.ondataavailable=e=>{if(e.data.size)chunks.push(e.data)};
+  recorder.onstop=async()=>{
+   stream.getTracks().forEach(t=>t.stop());
+   const blob=new Blob(chunks,{type:recorder.mimeType||'audio/webm'});
+   await sendAudio(blob);
+  };
+  recorder.start();recording=true;
+  button.textContent='■ Завершити запис';
+  if(!fromWake)statusEl.textContent='Слухаю… Говоріть українською.';
+ }catch(e){statusEl.textContent='Немає доступу до мікрофона. Дозвольте доступ у браузері.';wakeBusy=false;if(wakeEnabled)setTimeout(startWakeRecognition,700)}
+}
+button.onclick=()=>{
+ if(!recording){startRecording(false)}
+ else{recording=false;button.disabled=true;button.textContent='Обробка…';recorder.stop()}
 };
 async function speakUkrainian(text){
  if(!text||!text.trim())return;
  try{
   const r=await fetch("/api/voice/speak",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({text:text.slice(0,3000)})});
   if(!r.ok)throw new Error("Не вдалося створити українське озвучення");
-  const audioBlob=await r.blob();
-  const audioUrl=URL.createObjectURL(audioBlob);
-  const audio=new Audio(audioUrl);
-  audio.onended=()=>URL.revokeObjectURL(audioUrl);
-  audio.onerror=()=>URL.revokeObjectURL(audioUrl);
+  const audioBlob=await r.blob(), audioUrl=URL.createObjectURL(audioBlob), audio=new Audio(audioUrl);
+  audio.onended=()=>URL.revokeObjectURL(audioUrl);audio.onerror=()=>URL.revokeObjectURL(audioUrl);
   await audio.play();
  }catch(e){statusEl.textContent+="\\n\\nОзвучення не запустилося: "+e.message+" Перевірте звук браузера."}
 }
 async function sendAudio(blob){
  try{
-  const ext=blob.type.includes('ogg')?'ogg':'webm';const form=new FormData();
+  const ext=blob.type.includes('ogg')?'ogg':'webm',form=new FormData();
   form.append('file',blob,'recording.'+ext);
-  let voiceSession=localStorage.getItem('voiceSessionId');if(!voiceSession){voiceSession=(crypto.randomUUID?crypto.randomUUID():String(Date.now())+Math.random());localStorage.setItem('voiceSessionId',voiceSession)}
+  let voiceSession=localStorage.getItem('voiceSessionId');
+  if(!voiceSession){voiceSession=(crypto.randomUUID?crypto.randomUUID():String(Date.now())+Math.random());localStorage.setItem('voiceSessionId',voiceSession)}
   form.append('session_id',voiceSession);
   statusEl.textContent='Розпізнаю мовлення та виконую команду…';
   const response=await fetch('/api/voice',{method:'POST',body:form});
@@ -319,7 +368,11 @@ async function sendAudio(blob){
   await speakUkrainian(data.reply);
   if(data.command)load();
  }catch(e){statusEl.textContent='Помилка: '+e.message}
- finally{button.disabled=false;button.textContent='🎙 Почати запис'}
+ finally{
+  button.disabled=false;button.textContent='🎙 Почати запис';
+  recording=false;wakeBusy=false;
+  if(wakeEnabled)setTimeout(startWakeRecognition,700);
+ }
 }
 load();setInterval(load,300000);
 </script></body></html>""")
