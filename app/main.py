@@ -309,7 +309,9 @@ async function speakUkrainian(text){
 async function sendAudio(blob){
  try{
   const ext=blob.type.includes('ogg')?'ogg':'webm';const form=new FormData();
-  form.append('file',blob,'recording.'+ext);\n  let voiceSession=localStorage.getItem('voiceSessionId');if(!voiceSession){voiceSession=(crypto.randomUUID?crypto.randomUUID():String(Date.now())+Math.random());localStorage.setItem('voiceSessionId',voiceSession)}\n  form.append('session_id',voiceSession);
+  form.append('file',blob,'recording.'+ext);
+  let voiceSession=localStorage.getItem('voiceSessionId');if(!voiceSession){voiceSession=(crypto.randomUUID?crypto.randomUUID():String(Date.now())+Math.random());localStorage.setItem('voiceSessionId',voiceSession)}
+  form.append('session_id',voiceSession);
   statusEl.textContent='Розпізнаю мовлення та виконую команду…';
   const response=await fetch('/api/voice',{method:'POST',body:form});
   const data=await response.json();if(!response.ok)throw new Error(data.detail||'Помилка обробки');
