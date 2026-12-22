@@ -208,6 +208,26 @@ def process_voice_command(text: str, lang: str = "uk", session_id: str = "defaul
     low = _norm(value)
     state = VOICE_SESSIONS.get(session_id)
 
+    # Help is always available, including while a multi-step dialog is active.
+    help_phrases = ("покажи список команд", "список команд", "які команди", "які є команди", "допомога", "що ти вмієш", "покажи можливості", "help", "show commands", "list commands", "what can you do")
+    if any(phrase in low for phrase in help_phrases):
+        return (
+            "Ось що я вмію.\n\n"
+            "ПЕРЕГЛЯД: «Покажи постачальників», «Покажи товари», «Покажи поставки».\n"
+            "ДОДАВАННЯ: «Додай постачальника», «Додай продукт», «Додай поставку». Я поставлю уточнювальні запитання.\n"
+            "ВИДАЛЕННЯ: «Видали продукт 12», «Видали постачальника 3», «Видали поставку 5» — видалення потрібно підтвердити словами «так» або «ні».\n"
+            "РЕДАГУВАННЯ: «Редагуй продукт 12 назва Сир ціна 90», «Редагуй постачальника 3 назва ТОВ Альфа».\n"
+            "ІНШЕ: «Скасувати» — перервати поточну дію; «Запитай ...» або «Поясни ...» — поставити запитання.\n\n"
+            "Можеш сказати: «Покажи список команд» у будь-який момент."
+            if lang == "uk" else
+            "Here is what I can do.\n\n"
+            "LISTS: “Show suppliers”, “Show products”, “Show deliveries”.\n"
+            "ADD: “Add supplier”, “Add product”, “Add delivery” — I will ask for missing details.\n"
+            "DELETE: “Delete product 12”, “Delete supplier 3”, “Delete delivery 5” — deletion requires yes/no confirmation.\n"
+            "EDIT: “Edit product 12 name Cheese price 90”.\n"
+            "OTHER: “Cancel” to stop the current action; “Ask ...” to ask a question."
+        )
+
     if low in ("скасуй", "скасувати", "відміна", "cancel", "stop"):
         VOICE_SESSIONS.pop(session_id, None)
         return "Дію скасовано. Нічого не змінено."
