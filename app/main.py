@@ -3,7 +3,9 @@ from decimal import Decimal
 import logging
 
 from fastapi import Depends, FastAPI, HTTPException, UploadFile, File, Form
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, Response
+from io import BytesIO
+from gtts import gTTS
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -57,6 +59,10 @@ async def shutdown():
             logger.exception("Telegram bot shutdown error")
 
 
+class SpeakIn(BaseModel):
+    text: str = Field(min_length=1, max_length=3000)
+
+
 class SupplierIn(BaseModel):
     name: str = Field(min_length=1, max_length=200)
     contact: str | None = None
@@ -91,6 +97,19 @@ def voice_status():
         "telegram_bot": bool(settings.telegram_bot_token),
         "telegram_polling": getattr(app.state, "telegram_application", None) is not None,
     }
+
+
+@app.post("/api/voice/speak")
+def speak_reply(payload: SpeakIn):
+    """Generate Ukrainian speech audio for the website."""
+    try:
+        audio = BytesIO()
+        gTTS(text=payload.text, lang="uk", slow=False).write_to_fp(audio)
+        return Response(content=audio.getvalue(), media_type="audio/mpeg",
+                        headers={"Cache-Control": "no-store"})
+    except Exception as exc:
+        logger.exception("Ukrainian text-to-speech failed")
+        raise HTTPException(502, "Не вдалося створити українське озвучення.") from exc
 
 
 @app.post("/api/voice")
@@ -274,6 +293,19 @@ button.onclick=async()=>{
   }catch(e){statusEl.textContent='Немає доступу до мікрофона. Дозвольте доступ у браузері.'}
  }else{recording=false;button.disabled=true;button.textContent='Обробка…';recorder.stop()}
 };
+async function speakUkrainian(text){
+ if(!text||!text.trim())return;
+ try{
+  const r=await fetch("/api/voice/speak",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({text:text.slice(0,3000)})});
+  if(!r.ok)throw new Error("Не вдалося створити українське озвучення");
+  const audioBlob=await r.blob();
+  const audioUrl=URL.createObjectURL(audioBlob);
+  const audio=new Audio(audioUrl);
+  audio.onended=()=>URL.revokeObjectURL(audioUrl);
+  audio.onerror=()=>URL.revokeObjectURL(audioUrl);
+  await audio.play();
+ }catch(e){statusEl.textContent+="\\n\\nОзвучення не запустилося: "+e.message+" Перевірте звук браузера."}
+}
 async function sendAudio(blob){
  try{
   const ext=blob.type.includes('ogg')?'ogg':'webm';const form=new FormData();
@@ -282,7 +314,7 @@ async function sendAudio(blob){
   const response=await fetch('/api/voice',{method:'POST',body:form});
   const data=await response.json();if(!response.ok)throw new Error(data.detail||'Помилка обробки');
   statusEl.textContent='Розпізнано: '+(data.recognized||'—')+'\\n\\nРезультат: '+data.reply;
-  if('speechSynthesis' in window){speechSynthesis.cancel();const utterance=new SpeechSynthesisUtterance(data.reply);utterance.lang='uk-UA';speechSynthesis.speak(utterance)}
+  await speakUkrainian(data.reply);
   if(data.command)load();
  }catch(e){statusEl.textContent='Помилка: '+e.message}
  finally{button.disabled=false;button.textContent='🎙 Почати запис'}
