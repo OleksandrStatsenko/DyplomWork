@@ -287,7 +287,7 @@ async function sendAudio(blob){
   statusEl.textContent='Розпізнаю мовлення та виконую команду…';
   const response=await fetch('/api/voice',{method:'POST',body:form});
   const data=await response.json();if(!response.ok)throw new Error(data.detail||'Помилка обробки');
-  statusEl.textContent='Розпізнано: '+(data.recognized||'—')+'\n\nРезультат: '+data.reply;
+  statusEl.textContent='Розпізнано: '+(data.recognized||'—')+'\\n\\nРезультат: '+data.reply;
   if('speechSynthesis' in window){speechSynthesis.cancel();const utterance=new SpeechSynthesisUtterance(data.reply);utterance.lang='uk-UA';speechSynthesis.speak(utterance)}
   if(data.command)load();
  }catch(e){statusEl.textContent='Помилка: '+e.message}
