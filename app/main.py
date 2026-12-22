@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 from app.config import settings
 from app.database import Base, engine, get_db
 from app.models import Supplier, Product, Delivery
-from app.bot import transcribe_voice, detect_listing_command, get_listing
+from app.bot import transcribe_voice, process_voice_command
 
 logger = logging.getLogger(__name__)
 app = FastAPI(title="Cloud Voice Assistant", version="1.1.0", description="Bilingual Ukrainian/English assistant API")
@@ -112,14 +112,8 @@ async def web_voice_command(file: UploadFile = File(...), db: Session = Depends(
     if not recognized:
         return {"recognized": "", "reply": "Не вдалося розпізнати мовлення. Спробуйте ще раз.", "command": None}
 
-    kind = detect_listing_command(recognized)
-    if kind:
-        # get_listing reads from the same PostgreSQL database used by the API.
-        reply = get_listing(kind, "uk")
-    else:
-        reply = (f"Я розпізнав: «{recognized}». Доступні команди: покажи постачальників, "
-                 "покажи товари, покажи поставки.")
-    return {"recognized": recognized, "reply": reply, "command": kind}
+    reply = process_voice_command(recognized, "uk")
+    return {"recognized": recognized, "reply": reply, "command": "voice_intent"}
 
 
 @app.get("/api/suppliers")
