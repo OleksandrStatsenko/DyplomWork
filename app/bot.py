@@ -90,14 +90,14 @@ async def listing(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(get_listing(kind, get_lang(update.effective_user.id)))
 
 
-async def transcribe_voice(audio_bytes: bytes):
+async def transcribe_voice(audio_bytes: bytes, filename: str = "voice.ogg", content_type: str = "audio/ogg"):
     if not settings.groq_api_key:
         raise RuntimeError("GROQ_API_KEY is not configured")
     async with httpx.AsyncClient(timeout=90) as client:
         response = await client.post(
             "https://api.groq.com/openai/v1/audio/transcriptions",
             headers={"Authorization": f"Bearer {settings.groq_api_key}"},
-            files={"file": ("voice.ogg", audio_bytes, "audio/ogg")},
+            files={"file": (filename, audio_bytes, content_type)},
             data={"model": "whisper-large-v3-turbo", "response_format": "json"},
         )
         response.raise_for_status()
