@@ -273,7 +273,7 @@ header{display:flex;justify-content:space-between;gap:16px;align-items:center}se
 let recorder=null, chunks=[], recording=false, wakeEnabled=false, wakeRecognition=null, wakeBusy=false;
 const button=document.getElementById('record'), statusEl=document.getElementById('voiceStatus');
 const wakeButton=document.createElement('button');
-wakeButton.id='wakeToggle';wakeButton.textContent='🎙 Увімкнути «Алекс»';
+wakeButton.id='wakeToggle';wakeButton.textContent='🎙 Увімкнути «Окей, Алекс»';
 wakeButton.style.marginLeft='10px';
 button.insertAdjacentElement('afterend',wakeButton);
 function speechApi(){return window.SpeechRecognition||window.webkitSpeechRecognition}
@@ -288,7 +288,8 @@ function startWakeRecognition(){
   wakeRecognition.onresult=(event)=>{
    let heard='';
    for(let i=event.resultIndex;i<event.results.length;i++)heard+=event.results[i][0].transcript+' ';
-   if(/\\b(алекс|алексе|алексі|alex)\\b/i.test(heard)){
+   const wakePhrase=heard.toLowerCase().replace(/[.,!?]/g,' ').split(' ').filter(Boolean).join(' ');
+   if(wakePhrase.includes('окей алекс')||wakePhrase.includes('okay alex')){
     wakeBusy=true;
     statusEl.textContent='Почув «Алекс». Слухаю команду…';
     wakeRecognition.stop();
@@ -297,7 +298,7 @@ function startWakeRecognition(){
   };
   wakeRecognition.onerror=(event)=>{
    if(event.error==='not-allowed'||event.error==='service-not-allowed'){
-    wakeEnabled=false;wakeBusy=false;wakeButton.textContent='🎙 Увімкнути «Алекс»';
+    wakeEnabled=false;wakeBusy=false;wakeButton.textContent='🎙 Увімкнути «Окей, Алекс»';
     statusEl.textContent='Дозвольте доступ до мікрофона та розпізнавання мовлення в браузері.';
    }
   };
@@ -309,12 +310,12 @@ wakeButton.onclick=()=>{
  if(wakeEnabled){
   wakeEnabled=false;wakeBusy=false;
   if(wakeRecognition)wakeRecognition.stop();
-  wakeButton.textContent='🎙 Увімкнути «Алекс»';
+  wakeButton.textContent='🎙 Увімкнути «Окей, Алекс»';
   statusEl.textContent='Режим активації вимкнено.';
  }else{
   if(!speechApi()){statusEl.textContent='Ваш браузер не підтримує активацію фразою. Спробуйте Chrome або Edge.';return}
-  wakeEnabled=true;wakeButton.textContent='⏹ Вимкнути «Алекс»';
-  statusEl.textContent='Режим очікування увімкнено. Скажіть «Алекс».';
+  wakeEnabled=true;wakeButton.textContent='⏹ Вимкнути «Окей, Алекс»';
+  statusEl.textContent='Режим очікування увімкнено. Скажіть «Окей, Алекс».';
   startWakeRecognition();
  }
 };
