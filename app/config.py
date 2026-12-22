@@ -3,8 +3,8 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 class Settings(BaseSettings):
     database_url: str = ""
     telegram_bot_token: str = ""
-    openrouter_api_key: str = ""
-    openrouter_model: str = "mistralai/mistral-7b-instruct"
+    gemini_api_key: str = ""
+    gemini_model: str = "gemini-2.5-flash"
     groq_api_key: str = ""
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
