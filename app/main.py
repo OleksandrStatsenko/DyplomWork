@@ -13,7 +13,8 @@ from sqlalchemy.orm import Session
 from app.config import settings
 from app.database import Base, engine, get_db
 from app.models import Supplier, Product, Delivery
-from app.bot import transcribe_voice, process_voice_command
+from app.bot import export_deliveries_csv
+from app.bot import transcribe_voice, process_voice_command, legacy_command, handle_text, export_deliveries_csv_command
 
 logger = logging.getLogger(__name__)
 app = FastAPI(title="Cloud Voice Assistant", version="1.1.0", description="Bilingual Ukrainian/English assistant API")
@@ -30,14 +31,22 @@ async def startup():
     if settings.telegram_bot_token:
         try:
             from telegram.ext import Application, CommandHandler, MessageHandler, filters
-            from app.bot import start, help_command, language, listing, handle_voice
+            from app.bot import start, help_command, language, listing, handle_voice, legacy_command, handle_text, export_deliveries_csv_command
 
             tg = Application.builder().token(settings.telegram_bot_token).build()
             tg.add_handler(CommandHandler("start", start))
             tg.add_handler(CommandHandler("help", help_command))
             tg.add_handler(CommandHandler("language", language))
             tg.add_handler(CommandHandler(["suppliers", "products", "deliveries"], listing))
+            tg.add_handler(CommandHandler("exportdeliveries", export_deliveries_csv_command))
+            tg.add_handler(CommandHandler(
+                ["addsupplier", "addproduct", "adddelivery", "viewsuppliers", "viewproducts",
+                 "viewdeliveries", "deletesupplier", "deleteproduct", "deletedelivery",
+                 "editsupplier", "editproduct", "editdelivery", "ask", "cancel"],
+                legacy_command
+            ))
             tg.add_handler(MessageHandler(filters.VOICE, handle_voice))
+            tg.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_text))
             await tg.initialize()
             await tg.updater.start_polling()
             await tg.start()
@@ -242,6 +251,23 @@ def delete_delivery(item_id: int, db: Session = Depends(get_db)):
     if not item:
         raise HTTPException(404, "Delivery not found")
     db.delete(item); db.commit()
+
+
+@app.get("/api/deliveries/export.csv")
+def export_deliveries(db: Session = Depends(get_db)):
+    from io import StringIO
+    import csv
+    output = StringIO(newline="")
+    writer = csv.writer(output)
+    writer.writerow(["id", "supplier_id", "product_id", "quantity", "delivery_date", "notes"])
+    rows = db.scalars(select(Delivery).order_by(Delivery.delivery_date.desc(), Delivery.id)).all()
+    for row in rows:
+        writer.writerow([row.id, row.supplier_id, row.product_id, row.quantity, row.delivery_date, row.notes or ""])
+    return Response(
+        content="\ufeff" + output.getvalue(),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="deliveries_export.csv"'}
+    )
 
 
 @app.get("/", response_class=HTMLResponse)
