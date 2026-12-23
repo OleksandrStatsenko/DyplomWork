@@ -260,7 +260,7 @@ if __name__ == "__main__":
 def _voice_id(text: str):
     # Accept numeric ID at the end, including punctuation added by speech recognition.
     cleaned = text.strip().rstrip(" .,!?:;")
-    match = re.search(r"(?:\\b(?:номер|id|ідентифікатор)\\s*)?(\\d+)\\s*$", cleaned, re.I)
+    match = re.search(r"(?:\b(?:номер|id|ідентифікатор)\s*)?(\d+)\s*$", cleaned, re.I)
     return int(match.group(1)) if match else None
 
 
@@ -274,7 +274,7 @@ def _field(text: str, *labels):
     )
     label_pattern = "|".join(re.escape(label) for label in all_labels)
     requested = "|".join(re.escape(label) for label in labels)
-    pattern = rf"(?:^|[,;]\\s*|\\s)(?:{requested})\\s*[:=]?\\s*(.+?)(?=\\s+(?:{label_pattern})\\s*[:=]?|[,;]|$)"
+    pattern = rf"(?:^|[,;]\s*|\s)(?:{requested})\s*[:=]?\s*(.+?)(?=\s+(?:{label_pattern})\s*[:=]?|[,;]|$)"
     match = re.search(pattern, text, re.I)
     return match.group(1).strip() if match else None
 
@@ -298,9 +298,11 @@ def process_voice_command(text: str, lang: str = "uk", session_id: str = "defaul
             "Ось що я вмію.\n\n"
             "ПЕРЕГЛЯД: «Покажи постачальників», «Покажи товари», «Покажи поставки».\n"
             "ДОДАВАННЯ: «Додай постачальника», «Додай продукт», «Додай поставку». Я поставлю уточнювальні запитання.\n"
-            "ВИДАЛЕННЯ: «Видали продукт 12», «Видали постачальника 3», «Видали поставку 5» — видалення потрібно підтвердити словами «так» або «ні».\n"
-            "РЕДАГУВАННЯ: «Редагуй продукт 12 назва Сир ціна 90», «Редагуй постачальника 3 назва ТОВ Альфа».\n"
-            "ІНШЕ: «Скасувати» — перервати поточну дію; «Запитай ...» або «Поясни ...» — поставити запитання.\n\n"
+            "ПОШУК: «Знайди поставку 2026-12-22» або «Знайди поставку молоко».\n"
+            "ВИДАЛЕННЯ: «Видали продукт 12», «Видали постачальника 3», «Видали поставку 5» — підтвердіть словами «так» або «ні».\n"
+            "РЕДАГУВАННЯ: «Редагуй продукт 12 назва Сир ціна 90»; для поставки — ID, постачальник, продукт, кількість або дата.\n"
+            "ЕКСПОРТ: /exportdeliveries у Telegram або /api/deliveries/export.csv через API.\n"
+            "ІНШЕ: «Скасувати»; «Запитай ...» або «Поясни ...» — поставити запитання.\n\n"
             "Можеш сказати: «Покажи список команд» у будь-який момент."
             if lang == "uk" else
             "Here is what I can do.\n\n"
@@ -348,7 +350,7 @@ def process_voice_command(text: str, lang: str = "uk", session_id: str = "defaul
             allowed = {
                 Supplier: {"назва": "name", "ім'я": "name", "телефон": "phone", "номер телефону": "phone", "email": "email", "пошта": "email"},
                 Product: {"назва": "name", "ціна": "price", "одиниця": "unit", "одиниця виміру": "unit"},
-                Delivery: {"кількість": "quantity"},
+                Delivery: {"кількість": "quantity", "постачальник": "supplier_id", "товар": "product_id", "продукт": "product_id", "дата": "delivery_date"},
             }
             field = allowed.get(model, {}).get(low)
             if not field:
@@ -385,6 +387,18 @@ def process_voice_command(text: str, lang: str = "uk", session_id: str = "defaul
                         if parsed <= 0:
                             raise InvalidOperation
                         item.quantity = parsed
+                    elif field == "supplier_id":
+                        sid = int(value)
+                        if not db.get(Supplier, sid):
+                            return "Постачальника з таким ID не знайдено. Повторіть."
+                        item.supplier_id = sid
+                    elif field == "product_id":
+                        pid = int(value)
+                        if not db.get(Product, pid):
+                            return "Продукт з таким ID не знайдено. Повторіть."
+                        item.product_id = pid
+                    elif field == "delivery_date":
+                        item.delivery_date = date.fromisoformat(value)
                     db.commit()
                 except (InvalidOperation, ValueError):
                     return "Некоректне значення. Повторіть ще раз."
@@ -453,6 +467,35 @@ def process_voice_command(text: str, lang: str = "uk", session_id: str = "defaul
             VOICE_SESSIONS.pop(session_id, None)
             return f"Поставку додано. ID: {item.id}. Дата: {date.today().isoformat()}."
 
+    # Search deliveries by ISO date or product name (bachelor project feature).
+    if any(p in low for p in ("знайди поставку", "знайти поставку", "пошук поставки", "search delivery")):
+        query = re.sub(r"(?i)^.*?(?:знайди|знайти|пошук|search)\\s+поставк(?:у|и)?\\s*", "", value).strip(" .,!?:;")
+        if not query:
+            return "Назвіть дату у форматі РРРР-ММ-ДД або назву продукту."
+        try:
+            search_date = date.fromisoformat(query)
+        except ValueError:
+            search_date = None
+        with SessionLocal() as db:
+            stmt = select(Delivery).order_by(Delivery.delivery_date.desc(), Delivery.id)
+            if search_date:
+                stmt = stmt.where(Delivery.delivery_date == search_date)
+            else:
+                product_ids = db.scalars(select(Product.id).where(Product.name.ilike(f"%{query}%"))).all()
+                if not product_ids:
+                    return f"Продукт «{query}» не знайдено."
+                stmt = stmt.where(Delivery.product_id.in_(product_ids))
+            rows = db.scalars(stmt.limit(30)).all()
+            if not rows:
+                return "Поставок за заданим критерієм не знайдено."
+            return "Знайдені поставки:\\n" + "\\n".join(
+                f"ID {row.id}: постачальник {row.supplier_id}, продукт {row.product_id}, "
+                f"кількість {row.quantity}, дата {row.delivery_date}" for row in rows
+            )
+
+    if any(p in low for p in ("експортуй поставки", "експортувати поставки", "export deliveries")):
+        return "Для завантаження CSV скористайтеся командою Telegram /exportdeliveries або API: /api/deliveries/export.csv."
+
     # Start guided flows.
     if any(x in low for x in ("додай постачальника", "додати постачальника", "add supplier")):
         VOICE_SESSIONS[session_id] = {"step":"collect_supplier_name","data":{}}
@@ -471,7 +514,7 @@ def process_voice_command(text: str, lang: str = "uk", session_id: str = "defaul
     ]
     for phrases, model, label in delete_targets:
         if any(p in low for p in phrases):
-            match = re.search(r"(\\d+)", value)
+            match = re.search(r"(\d+)", value)
             if not match: return f"Назвіть ID {label}."
             item_id = int(match.group(1))
             with SessionLocal() as db:
@@ -515,10 +558,10 @@ def process_voice_command(text: str, lang: str = "uk", session_id: str = "defaul
 
         # Add supplier: "додай постачальника назва Acme телефон ... email ..."
         if any(p in low for p in ("додай постачальника", "додати постачальника", "add supplier")):
-            name = _field(value, "назва", "name") or re.sub(r"(?i)^.*?(?:додай|додати|add)\\s+постачальника?\\s*", "", value).strip()
+            name = _field(value, "назва", "name") or re.sub(r"(?i)^.*?(?:додай|додати|add)\s+постачальника?\s*", "", value).strip()
             phone = _field(value, "телефон", "phone")
             email = _field(value, "email", "пошта")
-            name = re.split(r"(?i)\\s+(?:телефон|phone|email|пошта)\\b", name)[0].strip(" ,.;")
+            name = re.split(r"(?i)\s+(?:телефон|phone|email|пошта)\b", name)[0].strip(" ,.;")
             if not name:
                 return "Назвіть постачальника. Наприклад: «Додай постачальника назва ТОВ Альфа телефон 0501234567»."
             item = Supplier(name=name[:200], phone=phone[:50] if phone else None, email=email[:254] if email else None)
@@ -527,8 +570,8 @@ def process_voice_command(text: str, lang: str = "uk", session_id: str = "defaul
 
         # Add product
         if any(p in low for p in ("додай продукт", "додати продукт", "додай товар", "додати товар", "add product")):
-            name = _field(value, "назва", "name") or re.sub(r"(?i)^.*?(?:додай|додати|add)\\s+(?:продукт|товар)\\s*", "", value).strip()
-            name = re.split(r"(?i)\\s+(?:ціна|price|одиниц|unit)\\b", name)[0].strip(" ,.;")
+            name = _field(value, "назва", "name") or re.sub(r"(?i)^.*?(?:додай|додати|add)\s+(?:продукт|товар)\s*", "", value).strip()
+            name = re.split(r"(?i)\s+(?:ціна|price|одиниц|unit)\b", name)[0].strip(" ,.;")
             unit = _field(value, "одиниця", "одиниці", "unit")
             price_text = _field(value, "ціна", "price")
             if not name:
@@ -577,6 +620,9 @@ def process_voice_command(text: str, lang: str = "uk", session_id: str = "defaul
                 email = _field(value, "email", "пошта")
                 price = _field(value, "ціна", "price")
                 quantity = _field(value, "кількість", "quantity")
+                supplier_id = _field(value, "постачальник", "supplier")
+                product_id = _field(value, "товар", "продукт", "product")
+                delivery_date = _field(value, "дата", "date")
                 if isinstance(item, (Supplier, Product)) and name:
                     item.name = name[:200]; changed = True
                 if isinstance(item, Supplier) and phone:
@@ -587,10 +633,26 @@ def process_voice_command(text: str, lang: str = "uk", session_id: str = "defaul
                     try: item.price = Decimal(price.replace(",", ".")); changed = True
                     except InvalidOperation: return "Некоректне значення ціни."
                 if isinstance(item, Delivery) and quantity:
-                    try: item.quantity = Decimal(quantity.replace(",", ".")); changed = True
+                    try:
+                        item.quantity = Decimal(quantity.replace(",", "."))
+                        if item.quantity <= 0: return "Кількість має бути додатною."
+                        changed = True
                     except InvalidOperation: return "Некоректна кількість."
+                if isinstance(item, Delivery) and supplier_id:
+                    try: sid = int(supplier_id)
+                    except ValueError: return "ID постачальника має бути числом."
+                    if not db.get(Supplier, sid): return "Постачальника з таким ID не знайдено."
+                    item.supplier_id = sid; changed = True
+                if isinstance(item, Delivery) and product_id:
+                    try: pid = int(product_id)
+                    except ValueError: return "ID продукту має бути числом."
+                    if not db.get(Product, pid): return "Продукт з таким ID не знайдено."
+                    item.product_id = pid; changed = True
+                if isinstance(item, Delivery) and delivery_date:
+                    try: item.delivery_date = date.fromisoformat(delivery_date); changed = True
+                    except ValueError: return "Дату вкажіть у форматі РРРР-ММ-ДД."
                 if not changed:
-                    choices = "назву, телефон або email" if model is Supplier else ("назву, ціну або одиницю виміру" if model is Product else "кількість")
+                    choices = "назву, телефон або email" if model is Supplier else ("назву, ціну або одиницю виміру" if model is Product else "кількість, ID постачальника, ID продукту або дату (РРРР-ММ-ДД)")
                     VOICE_SESSIONS[session_id] = {"step": "collect_edit_field", "model": model, "id": item_id}
                     return f"Запис з ID {item_id} знайдено. Що саме змінити: {choices}?"
                 db.commit()
