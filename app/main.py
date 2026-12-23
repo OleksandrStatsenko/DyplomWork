@@ -376,7 +376,7 @@ async function startRecording(fromWake=false){
     if(!recording||!recorder||recorder.state==='inactive')return;
     recording=false;button.disabled=true;button.textContent='Обробка…';recorder.stop();
    };
-   voiceMaxTimer=setTimeout(stopAutomatically,15000);
+   voiceMaxTimer=setTimeout(stopAutomatically,30000);
    try{
     const AudioCtx=window.AudioContext||window.webkitAudioContext;
     if(AudioCtx){
@@ -392,7 +392,7 @@ async function startRecording(fromWake=false){
       for(let i=0;i<samples.length;i++){const v=(samples[i]-128)/128;sum+=v*v}
       const rms=Math.sqrt(sum/samples.length);
       if(rms>0.018){speechStarted=true;lastVoiceAt=Date.now()}
-      else if(speechStarted&&Date.now()-lastVoiceAt>1400){stopAutomatically();return}
+      else if(speechStarted&&Date.now()-lastVoiceAt>2500){stopAutomatically();return}
       voiceMonitorFrame=requestAnimationFrame(monitor);
      };
      voiceMonitorFrame=requestAnimationFrame(monitor);
