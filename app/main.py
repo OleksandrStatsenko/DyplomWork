@@ -432,7 +432,10 @@ async function sendAudio(blob){
  finally{
   button.disabled=false;button.textContent='🎙 Почати запис';
   recording=false;wakeBusy=false;
-  if(wakeEnabled)setTimeout(startWakeRecognition,700);
+  if(wakeEnabled){
+   statusEl.textContent='Відповідь завершена. Повертаюся в режим очікування — скажіть «Окей, Алекс».';
+   setTimeout(()=>{if(wakeEnabled&&!recording&&!wakeBusy)startWakeRecognition()},900);
+  }
  }
 }
 load();setInterval(load,300000);
