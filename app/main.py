@@ -407,13 +407,24 @@ button.onclick=()=>{
 };
 async function speakUkrainian(text){
  if(!text||!text.trim())return;
+ let audioUrl=null;
  try{
   const r=await fetch("/api/voice/speak",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({text:text.slice(0,3000)})});
   if(!r.ok)throw new Error("Не вдалося створити українське озвучення");
-  const audioBlob=await r.blob(), audioUrl=URL.createObjectURL(audioBlob), audio=new Audio(audioUrl);
-  audio.onended=()=>URL.revokeObjectURL(audioUrl);audio.onerror=()=>URL.revokeObjectURL(audioUrl);
-  await audio.play();
- }catch(e){statusEl.textContent+="\\n\\nОзвучення не запустилося: "+e.message+" Перевірте звук браузера."}
+  const audioBlob=await r.blob();
+  audioUrl=URL.createObjectURL(audioBlob);
+  const audio=new Audio(audioUrl);
+  // Чекаємо саме завершення відтворення, а не лише запуску аудіо.
+  await new Promise((resolve,reject)=>{
+   audio.addEventListener("ended",resolve,{once:true});
+   audio.addEventListener("error",()=>reject(new Error("Помилка відтворення аудіо")),{once:true});
+   audio.play().catch(reject);
+  });
+ }catch(e){
+  statusEl.textContent+="\\n\\nОзвучення не завершилося: "+e.message+" Перевірте звук браузера.";
+ }finally{
+  if(audioUrl)URL.revokeObjectURL(audioUrl);
+ }
 }
 async function sendAudio(blob){
  try{
