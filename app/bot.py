@@ -264,11 +264,51 @@ if __name__ == "__main__":
     main()
 
 
+_UK_NUMBER_WORDS = {
+    "нуль": 0, "один": 1, "одна": 1, "одне": 1, "одного": 1,
+    "два": 2, "дві": 2, "три": 3, "трьох": 3, "чотири": 4,
+    "п'ять": 5, "пять": 5, "шість": 6, "сім": 7, "вісім": 8,
+    "дев'ять": 9, "девять": 9, "десять": 10, "одинадцять": 11,
+    "дванадцять": 12, "тринадцять": 13, "чотирнадцять": 14,
+    "п'ятнадцять": 15, "пятнадцять": 15, "шістнадцять": 16,
+    "сімнадцять": 17, "вісімнадцять": 18, "дев'ятнадцять": 19,
+    "девятнадцять": 19, "двадцять": 20, "тридцять": 30,
+    "сорок": 40, "п'ятдесят": 50, "пятдесят": 50, "шістдесят": 60,
+    "сімдесят": 70, "вісімдесят": 80, "дев'яносто": 90,
+    "девяносто": 90, "сто": 100, "двісті": 200, "триста": 300,
+    "чотириста": 400, "п'ятсот": 500, "пятсот": 500,
+    "шістсот": 600, "сімсот": 700, "вісімсот": 800, "дев'ятсот": 900,
+}
+
+def _spoken_integer(text: str):
+    cleaned = _norm(text).replace("-", " ")
+    if cleaned.isdigit():
+        return int(cleaned)
+    tokens = cleaned.split()
+    if not tokens or any(token not in _UK_NUMBER_WORDS for token in tokens):
+        return None
+    total = current = 0
+    for token in tokens:
+        number = _UK_NUMBER_WORDS[token]
+        if number >= 1000:
+            total += current * number
+            current = 0
+        else:
+            current += number
+    return total + current
+
 def _voice_id(text: str):
-    # Accept numeric ID at the end, including punctuation added by speech recognition.
+    # Accept numeric IDs and Ukrainian number words at the end of a spoken command.
     cleaned = text.strip().rstrip(" .,!?:;")
-    match = re.search(r"(?:\b(?:номер|id|ідентифікатор)\s*)?(\d+)\s*$", cleaned, re.I)
-    return int(match.group(1)) if match else None
+    match = re.search(r"(?:\\b(?:номер|id|ідентифікатор)\\s*)?(\\d+)\\s*$", cleaned, re.I)
+    if match:
+        return int(match.group(1))
+    words = re.findall(r"[а-яіїєґ']+", cleaned.lower())
+    for start in range(len(words)):
+        candidate = _spoken_integer(" ".join(words[start:]))
+        if candidate is not None:
+            return candidate
+    return None
 
 
 def _field(text: str, *labels):
@@ -398,13 +438,13 @@ def process_voice_command(text: str, lang: str = "uk", session_id: str = "defaul
                             raise InvalidOperation
                         item.quantity = parsed
                     elif field == "supplier_id":
-                        sid = int(value)
-                        if not db.get(Supplier, sid):
+                        sid = _spoken_integer(value)
+                        if sid is None or not db.get(Supplier, sid):
                             return "Постачальника з таким ID не знайдено. Повторіть."
                         item.supplier_id = sid
                     elif field == "product_id":
-                        pid = int(value)
-                        if not db.get(Product, pid):
+                        pid = _spoken_integer(value)
+                        if pid is None or not db.get(Product, pid):
                             return "Продукт з таким ID не знайдено. Повторіть."
                         item.product_id = pid
                     elif field == "delivery_date":
@@ -450,16 +490,16 @@ def process_voice_command(text: str, lang: str = "uk", session_id: str = "defaul
             VOICE_SESSIONS.pop(session_id, None)
             return f"Продукт додано. ID: {item.id}."
         if step == "collect_delivery_supplier":
-            try: sid = int(value)
-            except ValueError: return "Назвіть числовий ID постачальника."
+            sid = _spoken_integer(value)
+            if sid is None: return "Назвіть ID постачальника цифрами або словами."
             with SessionLocal() as db:
                 if not db.get(Supplier, sid): return "Такого постачальника не знайдено. Назвіть ID ще раз."
             data["supplier_id"] = sid
             VOICE_SESSIONS[session_id] = {"step":"collect_delivery_product","data":data}
             return "Назвіть ID продукту."
         if step == "collect_delivery_product":
-            try: pid = int(value)
-            except ValueError: return "Назвіть числовий ID продукту."
+            pid = _spoken_integer(value)
+            if pid is None: return "Назвіть ID продукту цифрами або словами."
             with SessionLocal() as db:
                 if not db.get(Product, pid): return "Такого продукту не знайдено. Назвіть ID ще раз."
             data["product_id"] = pid
