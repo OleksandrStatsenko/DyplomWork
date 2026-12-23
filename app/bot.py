@@ -43,11 +43,11 @@ def set_lang(uid, lang):
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     uk = get_lang(update.effective_user.id) == "uk"
     message = (
-        "Вітаю! Голосові та текстові команди для обліку постачань.\\n"
-        "/addsupplier, /addproduct, /adddelivery — додати записи;\\n"
-        "/viewsuppliers, /viewproducts, /viewdeliveries — перегляд;\\n"
-        "/deletesupplier ID, /deleteproduct ID, /deletedelivery ID — видалення з підтвердженням;\\n"
-        "/editsupplier ID, /editproduct ID, /editdelivery ID — редагування;\\n"
+        "Вітаю! Голосові та текстові команди для обліку постачань.\n"
+        "/addsupplier, /addproduct, /adddelivery — додати записи;\n"
+        "/viewsuppliers, /viewproducts, /viewdeliveries — перегляд;\n"
+        "/deletesupplier ID, /deleteproduct ID, /deletedelivery ID — видалення з підтвердженням;\n"
+        "/editsupplier ID, /editproduct ID, /editdelivery ID — редагування;\n"
         "/ask запитання — Gemini; /exportdeliveries — експорт CSV; /cancel — скасувати; /help."
         if uk else
         "Hello! Use voice or text commands. /addsupplier, /addproduct, /adddelivery; "
@@ -361,7 +361,7 @@ def process_voice_command(text: str, lang: str = "uk", session_id: str = "defaul
             }
             field = allowed.get(model, {}).get(low)
             if not field:
-                choices = "назву, телефон або email" if model is Supplier else ("назву, ціну або одиницю виміру" if model is Product else "кількість")
+                choices = "назву, телефон або email" if model is Supplier else ("назву, ціну або одиницю виміру" if model is Product else "кількість, ID постачальника, ID продукту або дату (РРРР-ММ-ДД)")
                 return f"Для цього запису можна змінити {choices}. Назвіть поле."
             VOICE_SESSIONS[session_id] = {
                 "step": "collect_edit_value", "model": model,
@@ -503,7 +503,7 @@ def process_voice_command(text: str, lang: str = "uk", session_id: str = "defaul
             rows = db.scalars(stmt.limit(30)).all()
             if not rows:
                 return "Поставок за заданим критерієм не знайдено."
-            return "Знайдені поставки:\\n" + "\\n".join(
+            return "Знайдені поставки:\n" + "\n".join(
                 f"ID {row.id}: постачальник {row.supplier_id}, продукт {row.product_id}, "
                 f"кількість {row.quantity}, дата {row.delivery_date}" for row in rows
             )
