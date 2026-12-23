@@ -300,7 +300,7 @@ def _spoken_integer(text: str):
 def _voice_id(text: str):
     # Accept numeric IDs and Ukrainian number words at the end of a spoken command.
     cleaned = text.strip().rstrip(" .,!?:;")
-    match = re.search(r"(\\d+)\\s*$", cleaned, re.I)
+    match = re.search(r"(\d+)\s*$", cleaned, re.I)
     if match:
         return int(match.group(1))
     words = re.findall(r"[а-яіїєґ']+", cleaned.lower())
@@ -572,9 +572,8 @@ def process_voice_command(text: str, lang: str = "uk", session_id: str = "defaul
     ]
     for phrases, model, label in delete_targets:
         if any(p in low for p in phrases):
-            match = re.search(r"(\d+)", value)
-            if not match: return f"Назвіть ID {label}."
-            item_id = int(match.group(1))
+            item_id = _voice_id(value)
+            if item_id is None: return f"Назвіть ID {label} цифрами або словами."
             with SessionLocal() as db:
                 item = db.get(model, item_id)
                 if not item: return f"Запис з ID {item_id} не знайдено."
