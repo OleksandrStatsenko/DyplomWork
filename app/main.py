@@ -14,7 +14,7 @@ from app.config import settings
 from app.database import Base, engine, get_db
 from app.models import Supplier, Product, Delivery
 from app.bot import export_deliveries_csv
-from app.bot import transcribe_voice, process_voice_command, legacy_command, handle_text, export_deliveries_csv_command
+from app.bot import transcribe_voice, process_voice_command, legacy_command, handle_text, export_deliveries_command
 
 logger = logging.getLogger(__name__)
 app = FastAPI(title="Cloud Voice Assistant", version="1.1.0", description="Bilingual Ukrainian/English assistant API")
@@ -31,14 +31,14 @@ async def startup():
     if settings.telegram_bot_token:
         try:
             from telegram.ext import Application, CommandHandler, MessageHandler, filters
-            from app.bot import start, help_command, language, listing, handle_voice, legacy_command, handle_text, export_deliveries_csv_command
+            from app.bot import start, help_command, language, listing, handle_voice, legacy_command, handle_text, export_deliveries_command
 
             tg = Application.builder().token(settings.telegram_bot_token).build()
             tg.add_handler(CommandHandler("start", start))
             tg.add_handler(CommandHandler("help", help_command))
             tg.add_handler(CommandHandler("language", language))
             tg.add_handler(CommandHandler(["suppliers", "products", "deliveries"], listing))
-            tg.add_handler(CommandHandler("exportdeliveries", export_deliveries_csv_command))
+            tg.add_handler(CommandHandler("exportdeliveries", export_deliveries_command))
             tg.add_handler(CommandHandler(
                 ["addsupplier", "addproduct", "adddelivery", "viewsuppliers", "viewproducts",
                  "viewdeliveries", "deletesupplier", "deleteproduct", "deletedelivery",
