@@ -1,6 +1,10 @@
 import asyncio
+import csv
 import os
+import re
 import tempfile
+from datetime import date
+from decimal import Decimal, InvalidOperation
 from io import BytesIO
 
 import httpx
@@ -160,6 +164,73 @@ async def handle_voice(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
 
 
+
+def export_deliveries_csv():
+    """Return all deliveries as a UTF-8 CSV file."""
+    output = BytesIO()
+    import csv as csv_module
+    import io
+    text_buffer = io.StringIO(newline="")
+    writer = csv_module.writer(text_buffer)
+    writer.writerow(["id", "supplier_id", "product_id", "quantity", "delivery_date", "notes"])
+    with SessionLocal() as db:
+        rows = db.scalars(select(Delivery).order_by(Delivery.delivery_date.desc(), Delivery.id)).all()
+        for row in rows:
+            writer.writerow([row.id, row.supplier_id, row.product_id, row.quantity, row.delivery_date, row.notes or ""])
+    output.write(text_buffer.getvalue().encode("utf-8-sig"))
+    output.seek(0)
+    return output
+
+
+async def export_deliveries_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    file_data = export_deliveries_csv()
+    await update.message.reply_document(
+        document=file_data,
+        filename="deliveries_export.csv",
+        caption="Експорт поставок у CSV."
+    )
+
+
+async def legacy_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    command = update.message.text.split()[0].split("@")[0].lower()
+    args = context.args
+    aliases = {
+        "/addsupplier": "додай постачальника",
+        "/addproduct": "додай продукт",
+        "/adddelivery": "додай поставку",
+        "/viewsuppliers": "покажи постачальників",
+        "/viewproducts": "покажи продукти",
+        "/viewdeliveries": "покажи поставки",
+        "/deletesupplier": "видали постачальника",
+        "/deleteproduct": "видали продукт",
+        "/deletedelivery": "видали поставку",
+        "/editsupplier": "редагуй постачальника",
+        "/editproduct": "редагуй продукт",
+        "/editdelivery": "редагуй поставку",
+        "/cancel": "скасувати",
+    }
+    if command == "/ask":
+        phrase = "запитай " + " ".join(args)
+    else:
+        phrase = aliases.get(command, "")
+        if args:
+            phrase += " " + " ".join(args)
+    if not phrase:
+        await update.message.reply_text("Невідома команда. Надішліть /help для списку.")
+        return
+    lang = get_lang(update.effective_user.id)
+    reply = process_voice_command(phrase, lang, f"telegram:{update.effective_user.id}")
+    await update.message.reply_text(reply)
+
+
+async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not update.message or not update.message.text:
+        return
+    lang = get_lang(update.effective_user.id)
+    reply = process_voice_command(update.message.text, lang, f"telegram:{update.effective_user.id}")
+    await update.message.reply_text(reply)
+
+
 def main():
     if not settings.telegram_bot_token:
         raise RuntimeError("TELEGRAM_BOT_TOKEN is not configured")
@@ -170,17 +241,20 @@ def main():
     application.add_handler(CommandHandler("help", help_command))
     application.add_handler(CommandHandler("language", language))
     application.add_handler(CommandHandler(["suppliers", "products", "deliveries"], listing))
+    application.add_handler(CommandHandler("exportdeliveries", export_deliveries_command))
+    application.add_handler(CommandHandler(
+        ["addsupplier", "addproduct", "adddelivery", "viewsuppliers", "viewproducts",
+         "viewdeliveries", "deletesupplier", "deleteproduct", "deletedelivery",
+         "editsupplier", "editproduct", "editdelivery", "ask", "cancel"],
+        legacy_command
+    ))
     application.add_handler(MessageHandler(filters.VOICE, handle_voice))
+    application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_text))
     application.run_polling()
 
 
 if __name__ == "__main__":
     main()
-
-
-import re
-from datetime import date
-from decimal import Decimal, InvalidOperation
 
 
 def _voice_id(text: str):
