@@ -297,6 +297,7 @@ header{display:flex;justify-content:space-between;gap:16px;align-items:center}se
 </main>
 <script>
 let recorder=null, chunks=[], recording=false, wakeEnabled=false, wakeRecognition=null, wakeBusy=false;
+let voiceMonitorFrame=null, voiceMaxTimer=null, voiceContext=null;
 const button=document.getElementById('record'), statusEl=document.getElementById('voiceStatus');
 const wakeButton=document.createElement('button');
 wakeButton.id='wakeToggle';wakeButton.textContent='🎙 Увімкнути «Окей, Алекс»';
@@ -358,6 +359,9 @@ async function startRecording(fromWake=false){
   recorder=new MediaRecorder(stream,mime?{mimeType:mime}:{});
   chunks=[];recorder.ondataavailable=e=>{if(e.data.size)chunks.push(e.data)};
   recorder.onstop=async()=>{
+   if(voiceMonitorFrame)cancelAnimationFrame(voiceMonitorFrame);
+   if(voiceMaxTimer)clearTimeout(voiceMaxTimer);
+   if(voiceContext){try{await voiceContext.close()}catch{}voiceContext=null}
    stream.getTracks().forEach(t=>t.stop());
    const blob=new Blob(chunks,{type:recorder.mimeType||'audio/webm'});
    await sendAudio(blob);
@@ -365,6 +369,36 @@ async function startRecording(fromWake=false){
   recorder.start();recording=true;
   button.textContent='■ Завершити запис';
   if(!fromWake)statusEl.textContent='Слухаю… Говоріть українською.';
+  else{
+   statusEl.textContent='Слухаю команду. Після завершення фрази зачекайте — запис зупиниться автоматично.';
+   let speechStarted=false, lastVoiceAt=0;
+   const stopAutomatically=()=>{
+    if(!recording||!recorder||recorder.state==='inactive')return;
+    recording=false;button.disabled=true;button.textContent='Обробка…';recorder.stop();
+   };
+   voiceMaxTimer=setTimeout(stopAutomatically,15000);
+   try{
+    const AudioCtx=window.AudioContext||window.webkitAudioContext;
+    if(AudioCtx){
+     voiceContext=new AudioCtx();
+     const source=voiceContext.createMediaStreamSource(stream);
+     const analyser=voiceContext.createAnalyser();
+     analyser.fftSize=2048;source.connect(analyser);
+     const samples=new Uint8Array(analyser.fftSize);
+     const monitor=()=>{
+      if(!recording)return;
+      analyser.getByteTimeDomainData(samples);
+      let sum=0;
+      for(let i=0;i<samples.length;i++){const v=(samples[i]-128)/128;sum+=v*v}
+      const rms=Math.sqrt(sum/samples.length);
+      if(rms>0.018){speechStarted=true;lastVoiceAt=Date.now()}
+      else if(speechStarted&&Date.now()-lastVoiceAt>1400){stopAutomatically();return}
+      voiceMonitorFrame=requestAnimationFrame(monitor);
+     };
+     voiceMonitorFrame=requestAnimationFrame(monitor);
+    }
+   }catch(e){console.warn('Автоматичне визначення паузи недоступне:',e)}
+  }
  }catch(e){statusEl.textContent='Немає доступу до мікрофона. Дозвольте доступ у браузері.';wakeBusy=false;if(wakeEnabled)setTimeout(startWakeRecognition,700)}
 }
 button.onclick=()=>{
