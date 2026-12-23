@@ -345,7 +345,7 @@ def process_voice_command(text: str, lang: str = "uk", session_id: str = "defaul
                     db.rollback()
                     VOICE_SESSIONS.pop(session_id, None)
                     return "Не вдалося видалити запис: він може використовуватися в інших поставках."
-        if low in ("ні", "скасувати", "no"):
+        if low in ("ні", "ні дякую", "не треба", "не видаляй", "скасуй", "скасувати", "відміна", "no", "nope", "cancel"):
             VOICE_SESSIONS.pop(session_id, None)
             return "Видалення скасовано. Запис залишився без змін."
         return "Будь ласка, скажіть «так» для підтвердження або «ні» для скасування видалення."
