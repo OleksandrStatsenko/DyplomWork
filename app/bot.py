@@ -291,7 +291,10 @@ def _field(text: str, *labels):
 VOICE_SESSIONS = {}
 
 def _norm(text):
-    return " ".join(text.lower().strip().split())
+    # Speech recognition may add punctuation, e.g. "Так." instead of "так".
+    normalized = text.lower().strip()
+    normalized = re.sub(r"[.,!?;:]+", "", normalized)
+    return " ".join(normalized.split())
 
 def process_voice_command(text: str, lang: str = "uk", session_id: str = "default"):
     value = text.strip()
