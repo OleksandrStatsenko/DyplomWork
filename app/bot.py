@@ -43,11 +43,16 @@ def set_lang(uid, lang):
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     uk = get_lang(update.effective_user.id) == "uk"
     message = (
-        "Вітаю! Надішліть голосове повідомлення або скористайтеся командами: "
-        "/language uk|en, /suppliers, /products, /deliveries, /help"
+        "Вітаю! Голосові та текстові команди для обліку постачань.\\n"
+        "/addsupplier, /addproduct, /adddelivery — додати записи;\\n"
+        "/viewsuppliers, /viewproducts, /viewdeliveries — перегляд;\\n"
+        "/deletesupplier ID, /deleteproduct ID, /deletedelivery ID — видалення з підтвердженням;\\n"
+        "/editsupplier ID, /editproduct ID, /editdelivery ID — редагування;\\n"
+        "/ask запитання — Gemini; /exportdeliveries — експорт CSV; /cancel — скасувати; /help."
         if uk else
-        "Hello! Send a voice message or use: /language uk|en, "
-        "/suppliers, /products, /deliveries, /help"
+        "Hello! Use voice or text commands. /addsupplier, /addproduct, /adddelivery; "
+        "/viewsuppliers, /viewproducts, /viewdeliveries; /delete... ID; /edit... ID; "
+        "/ask question; /exportdeliveries; /cancel; /help."
     )
     await update.message.reply_text(message)
 
@@ -55,12 +60,14 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     uk = get_lang(update.effective_user.id) == "uk"
     message = (
-        "Голосові команди: «Покажи постачальників», «Покажи товари», "
-        "«Покажи поставки». Можна говорити українською або англійською. "
-        "Після розпізнавання я надішлю текстову та голосову відповідь."
+        "Команди: /addsupplier, /addproduct, /adddelivery; /viewsuppliers, /viewproducts, /viewdeliveries; "
+        "/deletesupplier ID, /deleteproduct ID, /deletedelivery ID; /editsupplier ID, /editproduct ID, "
+        "/editdelivery ID; /ask запитання; /exportdeliveries; /cancel. "
+        "Також можна надсилати звичайний текст або голосові запити: покажи, знайди, додай, редагуй, видали."
         if uk else
-        "Voice commands: “Show suppliers”, “Show products”, “Show deliveries”. "
-        "Speak Ukrainian or English. I will reply with text and audio."
+        "Commands: /addsupplier, /addproduct, /adddelivery; /viewsuppliers, /viewproducts, /viewdeliveries; "
+        "/deletesupplier ID, /deleteproduct ID, /deletedelivery ID; /editsupplier ID, /editproduct ID, "
+        "/editdelivery ID; /ask question; /exportdeliveries; /cancel."
     )
     await update.message.reply_text(message)
 
@@ -461,15 +468,23 @@ def process_voice_command(text: str, lang: str = "uk", session_id: str = "defaul
                 if qty <= 0: raise InvalidOperation
             except InvalidOperation: return "Кількість має бути додатним числом. Повторіть."
             data["quantity"] = qty
+            VOICE_SESSIONS[session_id] = {"step":"collect_delivery_date","data":data}
+            return "Назвіть дату поставки у форматі РРРР-ММ-ДД або скажіть «сьогодні»."
+        if step == "collect_delivery_date":
+            try:
+                delivery_day = date.today() if low in ("сьогодні", "today") else date.fromisoformat(value)
+            except ValueError:
+                return "Дату вкажіть у форматі РРРР-ММ-ДД або скажіть «сьогодні»."
             with SessionLocal() as db:
-                item = Delivery(supplier_id=data["supplier_id"], product_id=data["product_id"], quantity=qty, delivery_date=date.today())
+                item = Delivery(supplier_id=data["supplier_id"], product_id=data["product_id"],
+                                quantity=data["quantity"], delivery_date=delivery_day)
                 db.add(item); db.commit(); db.refresh(item)
             VOICE_SESSIONS.pop(session_id, None)
-            return f"Поставку додано. ID: {item.id}. Дата: {date.today().isoformat()}."
+            return f"Поставку додано. ID: {item.id}. Дата: {delivery_day.isoformat()}."
 
     # Search deliveries by ISO date or product name (bachelor project feature).
     if any(p in low for p in ("знайди поставку", "знайти поставку", "пошук поставки", "search delivery")):
-        query = re.sub(r"(?i)^.*?(?:знайди|знайти|пошук|search)\\s+поставк(?:у|и)?\\s*", "", value).strip(" .,!?:;")
+        query = re.sub(r"(?i)^.*?(?:знайди|знайти|пошук|search)\s+поставк(?:у|и)?\s*", "", value).strip(" .,!?:;")
         if not query:
             return "Назвіть дату у форматі РРРР-ММ-ДД або назву продукту."
         try:
